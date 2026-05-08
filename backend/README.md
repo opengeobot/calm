@@ -1,0 +1,31 @@
+# Backend (Spring Boot)
+
+## Run Local
+
+```bash
+mvn spring-boot:run
+```
+
+## Core APIs
+
+- `GET /api/v1/health`
+- `GET/POST /api/v1/dictionary/{dictType}`
+- `GET/POST /api/v1/configs`
+- `GET/POST /api/v1/packs`
+- `POST /api/v1/packs/{packCode}/{version}/publish`
+- `POST /api/v1/packs/{packCode}/{version}/rollback`
+- `GET/POST /api/v1/opc/jobs`
+- `POST /api/v1/opc/jobs/{jobCode}/approve`
+- `POST /api/v1/opc/jobs/{jobCode}/run`
+- `GET /api/v1/opc/jobs/{jobCode}/approvals`
+- `GET /api/v1/opc/jobs/{jobCode}/evidence`
+- `GET /api/v1/opc/jobs/{jobCode}/evaluation`
+- `GET /api/v1/audit`
+
+## Unified Baseline
+
+- 统一日志：`TraceLoggingFilter`
+- 统一国际化：`i18n/messages_zh.properties` + `i18n/messages_en.properties`
+- 统一数据字典：`dictionary_entries`
+- 统一系统配置：`system_configs`
+

@@ -1,0 +1,143 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: calm-postgres
+    restart: unless-stopped
+    profiles: ["core", "app", "full"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-calm}
+      POSTGRES_USER: ${POSTGRES_USER:-calm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-calm}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-calm} -d ${POSTGRES_DB:-calm}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - calm_postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: calm-redis
+    restart: unless-stopped
+    profiles: ["core", "app", "full"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:RELEASE.2025-01-20T14-49-07Z
+    container_name: calm-minio
+    restart: unless-stopped
+    profiles: ["core", "app", "full"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-calmadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-calmsecret}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - calm_minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  airflow:
+    image: apache/airflow:2.10.1
+    container_name: calm-airflow
+    restart: unless-stopped
+    profiles: ["core", "app", "full"]
+    user: "50000:0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-calm}:${POSTGRES_PASSWORD:-calm}@postgres:5432/${POSTGRES_DB:-calm}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__RBAC: "True"
+      _PIP_ADDITIONAL_REQUIREMENTS: psycopg2-binary==2.9.9
+    command: >
+      bash -c "airflow db init &&
+               airflow users create --username admin --password admin --firstname Calm --lastname Admin --role Admin --email admin@calm.local || true &&
+               airflow scheduler & airflow webserver"
+    ports:
+      - "${AIRFLOW_PORT:-8081}:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - calm_airflow_logs:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  ai-runtime:
+    build:
+      context: ../ai-runtime
+    container_name: calm-ai-runtime
+    restart: unless-stopped
+    profiles: ["app", "full"]
+    ports:
+      - "${AI_RUNTIME_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ../backend
+    container_name: calm-backend
+    restart: unless-stopped
+    profiles: ["app", "full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai-runtime:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-calm}?currentSchema=calm_app
+      DB_USERNAME: ${POSTGRES_USER:-calm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-calm}
+      AI_RUNTIME_URL: http://ai-runtime:8000
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  frontend:
+    build:
+      context: ../frontend
+    container_name: calm-frontend
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  calm_postgres_data:
+  calm_minio_data:
+  calm_airflow_logs:
+
