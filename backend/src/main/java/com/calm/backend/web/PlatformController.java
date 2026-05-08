@@ -6,10 +6,12 @@ import com.calm.backend.service.RuntimeClient;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.MessageSource;
 import org.springframework.http.ResponseEntity;
@@ -27,6 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 public class PlatformController {
 
+    private static final Set<String> RUNNABLE_STATUSES = Set.of("PENDING", "APPROVED");
     private final CalmRepository calmRepository;
     private final RoleGuard roleGuard;
     private final RuntimeClient runtimeClient;
@@ -149,19 +152,21 @@ public class PlatformController {
         String jobCode = "JOB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         Map<String, Object> model = new LinkedHashMap<>(request);
         model.put("jobCode", jobCode);
-        model.put("status", "PENDING");
+        String riskLevel = String.valueOf(request.get("riskLevel"));
+        boolean highRisk = "HIGH".equalsIgnoreCase(riskLevel);
+        model.put("status", highRisk ? "PENDING_APPROVAL" : "PENDING");
         calmRepository.createOpcJob(model);
         calmRepository.appendEvidence(
             Map.of(
                 "jobCode", jobCode,
                 "stepName", "job_created",
                 "resultCode", "SUCCESS",
-                "detail", "{\"message\":\"opc created\"}"
+                "detail", toJson(Map.of("message", "opc created", "input", request, "riskLevel", riskLevel))
             )
         );
         insertAudit("create_job", jobCode, role, "SUCCESS", model);
 
-        if ("HIGH".equalsIgnoreCase(String.valueOf(request.get("riskLevel")))) {
+        if (highRisk) {
             String message = messageSource.getMessage("approval.required", null, locale);
             return ResponseEntity.ok(Map.of("jobCode", jobCode, "status", "PENDING_APPROVAL", "message", message));
         }
@@ -175,16 +180,27 @@ public class PlatformController {
         @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
     ) {
         roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        Map<String, Object> job = getJobOrThrow(jobCode);
+        String currentStatus = String.valueOf(job.get("status"));
+        if (!"PENDING_APPROVAL".equalsIgnoreCase(currentStatus)) {
+            throw new IllegalArgumentException("INVALID_STATUS");
+        }
         String approver = request == null ? "reviewer" : String.valueOf(request.getOrDefault("approver", "reviewer"));
         String status = request == null ? "APPROVED" : String.valueOf(request.getOrDefault("status", "APPROVED"));
         String reason = request == null ? "" : String.valueOf(request.getOrDefault("reason", ""));
         calmRepository.createApproval(Map.of("jobCode", jobCode, "approver", approver, "status", status, "reason", reason));
-        calmRepository.updateOpcStatus(jobCode, "APPROVED");
+        String normalizedStatus = "APPROVED".equalsIgnoreCase(status) ? "APPROVED" : "REJECTED";
+        calmRepository.updateOpcStatus(jobCode, normalizedStatus);
         calmRepository.appendEvidence(
-            Map.of("jobCode", jobCode, "stepName", "approval", "resultCode", status, "detail", "{\"approver\":\"" + approver + "\"}")
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "approval",
+                "resultCode", normalizedStatus,
+                "detail", toJson(Map.of("approver", approver, "status", normalizedStatus, "reason", reason))
+            )
         );
-        insertAudit("approve_job", jobCode, role, "SUCCESS", Map.of("approver", approver, "status", status));
-        return ResponseEntity.ok(Map.of("ok", true, "jobCode", jobCode));
+        insertAudit("approve_job", jobCode, role, "SUCCESS", Map.of("approver", approver, "status", normalizedStatus));
+        return ResponseEntity.ok(Map.of("ok", true, "jobCode", jobCode, "status", normalizedStatus));
     }
 
     @PostMapping("/opc/jobs/{jobCode}/run")
@@ -194,19 +210,63 @@ public class PlatformController {
         @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
     ) {
         roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        Map<String, Object> job = getJobOrThrow(jobCode);
+        String jobStatus = String.valueOf(job.get("status"));
+        String riskLevel = String.valueOf(job.get("risk_level"));
+        if ("HIGH".equalsIgnoreCase(riskLevel) && !"APPROVED".equalsIgnoreCase(jobStatus)) {
+            insertAudit("run_job", jobCode, role, "DENIED", Map.of("reason", "approval_required", "status", jobStatus));
+            throw new IllegalArgumentException("APPROVAL_REQUIRED");
+        }
+        if (!RUNNABLE_STATUSES.contains(jobStatus.toUpperCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("INVALID_STATUS");
+        }
+        String toolCode = String.valueOf(request.getOrDefault("toolCode", "data_quality_tool"));
+        Map<String, Object> tool = getToolOrThrow(toolCode);
+        if (!Boolean.TRUE.equals(tool.get("enabled"))) {
+            throw new IllegalArgumentException("FORBIDDEN");
+        }
+        String requiredRole = String.valueOf(tool.getOrDefault("required_role", "OPERATOR"));
+        if (!roleGuard.hasRole(role, requiredRole, "ADMIN")) {
+            throw new IllegalArgumentException("FORBIDDEN");
+        }
+
+        String dataset = String.valueOf(request.getOrDefault("dataset", "customer_profile"));
+        String memoryKeyword = String.valueOf(request.getOrDefault("memoryKeyword", dataset));
+        List<Map<String, Object>> memoryHits = calmRepository.searchMemory(memoryKeyword, 3);
+
         calmRepository.updateOpcStatus(jobCode, "RUNNING");
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "input_snapshot",
+                "resultCode", "SUCCESS",
+                "detail", toJson(Map.of("request", request, "jobInput", job.get("input_payload")))
+            )
+        );
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "memory_recall",
+                "toolName", "memory_search",
+                "resultCode", "SUCCESS",
+                "detail", toJson(Map.of("keyword", memoryKeyword, "hits", memoryHits.size()))
+            )
+        );
+
         Map<String, Object> runtimePayload = new LinkedHashMap<>();
         runtimePayload.put("jobCode", jobCode);
         runtimePayload.put("rule", request.getOrDefault("rule", "null_check"));
-        runtimePayload.put("dataset", request.getOrDefault("dataset", "customer_profile"));
+        runtimePayload.put("dataset", dataset);
         runtimePayload.put("action", request.getOrDefault("action", "repair"));
+        runtimePayload.put("toolCode", toolCode);
+        runtimePayload.put("memoryContext", memoryHits);
         Map<String, Object> runtimeResult = runtimeClient.run(runtimePayload);
 
         calmRepository.appendEvidence(
             Map.of(
                 "jobCode", jobCode,
                 "stepName", "runtime_execute",
-                "toolName", "dataQualityTool",
+                "toolName", toolCode,
                 "resultCode", String.valueOf(runtimeResult.getOrDefault("status", "SUCCESS")),
                 "detail", toJson(runtimeResult)
             )
@@ -221,9 +281,48 @@ public class PlatformController {
                 "riskEvents", runtimeResult.getOrDefault("riskEvents", 0)
             )
         );
+        Map<String, Object> rule = calmRepository.getDefaultEvaluationRule();
+        boolean pass = evaluateByRule(runtimeResult, rule);
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "evaluation_gate",
+                "resultCode", pass ? "PASS" : "FAIL",
+                "detail", toJson(Map.of("rule", rule, "metrics", runtimeResult))
+            )
+        );
+        if (!pass) {
+            calmRepository.updateOpcStatus(jobCode, "FAILED");
+            insertAudit("run_job", jobCode, role, "FAILED", runtimeResult);
+            return ResponseEntity.ok(Map.of("jobCode", jobCode, "status", "FAILED", "result", runtimeResult));
+        }
+
         calmRepository.updateOpcStatus(jobCode, "DONE");
+        String baseVersion = String.valueOf(job.get("pack_version"));
+        String suggestedVersion = nextVersion(baseVersion);
+        String suggestionSummary = "根据执行证据与评估结果，建议优化规则参数并生成新版本草稿。";
+        calmRepository.createDistillationSuggestion(
+            Map.of(
+                "jobCode", jobCode,
+                "packCode", String.valueOf(job.get("pack_code")),
+                "baseVersion", baseVersion,
+                "suggestedVersion", suggestedVersion,
+                "summary", suggestionSummary,
+                "confidence", runtimeResult.getOrDefault("qualityImprovement", 50),
+                "status", "PENDING",
+                "createdBy", role
+            )
+        );
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "distillation",
+                "resultCode", "CREATED",
+                "detail", toJson(Map.of("suggestedVersion", suggestedVersion, "summary", suggestionSummary))
+            )
+        );
         insertAudit("run_job", jobCode, role, "SUCCESS", runtimeResult);
-        return ResponseEntity.ok(runtimeResult);
+        return ResponseEntity.ok(Map.of("jobCode", jobCode, "status", "DONE", "result", runtimeResult));
     }
 
     @GetMapping("/opc/jobs/{jobCode}/approvals")
@@ -239,6 +338,133 @@ public class PlatformController {
     @GetMapping("/opc/jobs/{jobCode}/evaluation")
     public List<Map<String, Object>> listEvaluation(@PathVariable String jobCode) {
         return calmRepository.listEvaluation(jobCode);
+    }
+
+    @GetMapping("/opc/jobs/{jobCode}/replays")
+    public List<Map<String, Object>> listReplayRuns(@PathVariable String jobCode) {
+        return calmRepository.listReplayRuns(jobCode);
+    }
+
+    @PostMapping("/opc/jobs/{jobCode}/replay")
+    public ResponseEntity<Map<String, Object>> replayJob(
+        @PathVariable String jobCode,
+        @RequestBody(required = false) Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        Map<String, Object> job = getJobOrThrow(jobCode);
+        String replayVersion = request == null
+            ? String.valueOf(job.get("pack_version"))
+            : String.valueOf(request.getOrDefault("packVersion", job.get("pack_version")));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("jobCode", jobCode + "-REPLAY-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
+        payload.put("rule", request == null ? "null_check" : String.valueOf(request.getOrDefault("rule", "null_check")));
+        payload.put("dataset", request == null ? "customer_profile" : String.valueOf(request.getOrDefault("dataset", "customer_profile")));
+        payload.put("action", "replay");
+        Map<String, Object> replayResult = runtimeClient.run(payload);
+        calmRepository.createReplayRun(
+            Map.of(
+                "jobCode", jobCode,
+                "packCode", String.valueOf(job.get("pack_code")),
+                "packVersion", replayVersion,
+                "result", toJson(replayResult)
+            )
+        );
+        insertAudit("replay_job", jobCode, role, "SUCCESS", replayResult);
+        return ResponseEntity.ok(Map.of("ok", true, "jobCode", jobCode, "packVersion", replayVersion, "result", replayResult));
+    }
+
+    @GetMapping("/tools")
+    public List<Map<String, Object>> listTools() {
+        return calmRepository.listTools();
+    }
+
+    @PostMapping("/tools")
+    public ResponseEntity<Map<String, Object>> upsertTool(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN");
+        validateRequired(request, "toolCode", "toolName", "schemaJson");
+        calmRepository.upsertTool(request);
+        insertAudit("upsert_tool", String.valueOf(request.get("toolCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/memory/search")
+    public List<Map<String, Object>> searchMemory(
+        @RequestParam String keyword,
+        @RequestParam(defaultValue = "5") Integer limit
+    ) {
+        return calmRepository.searchMemory(keyword, limit);
+    }
+
+    @PostMapping("/memory")
+    public ResponseEntity<Map<String, Object>> createMemory(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "title", "content");
+        calmRepository.createMemory(request);
+        insertAudit("create_memory", String.valueOf(request.get("title")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/evaluation/rules")
+    public List<Map<String, Object>> listEvaluationRules() {
+        return calmRepository.listEvaluationRules();
+    }
+
+    @PostMapping("/evaluation/rules")
+    public ResponseEntity<Map<String, Object>> upsertEvaluationRule(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN");
+        validateRequired(
+            request,
+            "ruleCode",
+            "successRateMin",
+            "manualCorrectionRateMax",
+            "durationMsMax",
+            "qualityImprovementMin",
+            "riskEventsMax"
+        );
+        calmRepository.upsertEvaluationRule(request);
+        insertAudit("upsert_evaluation_rule", String.valueOf(request.get("ruleCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/distillation/suggestions")
+    public List<Map<String, Object>> listDistillationSuggestions() {
+        return calmRepository.listDistillationSuggestions();
+    }
+
+    @PostMapping("/distillation/suggestions/{suggestionId}/adopt")
+    public ResponseEntity<Map<String, Object>> adoptSuggestion(
+        @PathVariable Long suggestionId,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN");
+        Map<String, Object> suggestion = calmRepository.getDistillationSuggestion(suggestionId);
+        if (suggestion == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        String packCode = String.valueOf(suggestion.get("pack_code"));
+        String suggestedVersion = String.valueOf(suggestion.get("suggested_version"));
+        calmRepository.createPack(
+            Map.of(
+                "packCode", packCode,
+                "version", suggestedVersion,
+                "status", "draft",
+                "grayPercent", 0,
+                "description", "From distillation suggestion #" + suggestionId
+            )
+        );
+        calmRepository.updateDistillationStatus(suggestionId, "ADOPTED");
+        insertAudit("adopt_suggestion", packCode + ":" + suggestedVersion, role, "SUCCESS", suggestion);
+        return ResponseEntity.ok(Map.of("ok", true, "packCode", packCode, "version", suggestedVersion));
     }
 
     @GetMapping("/audit")
@@ -268,7 +494,64 @@ public class PlatformController {
         );
     }
 
-    private String toJson(Map<String, Object> payload) {
+    private Map<String, Object> getJobOrThrow(String jobCode) {
+        Map<String, Object> job = calmRepository.getOpcJob(jobCode);
+        if (job == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        return job;
+    }
+
+    private Map<String, Object> getToolOrThrow(String toolCode) {
+        Map<String, Object> tool = calmRepository.getTool(toolCode);
+        if (tool == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        return tool;
+    }
+
+    private boolean evaluateByRule(Map<String, Object> runtimeResult, Map<String, Object> rule) {
+        if (rule == null) {
+            return true;
+        }
+        double successRate = toDouble(runtimeResult.getOrDefault("successRate", 0));
+        double manualCorrectionRate = toDouble(runtimeResult.getOrDefault("manualCorrectionRate", 100));
+        long durationMs = toLong(runtimeResult.getOrDefault("durationMs", Long.MAX_VALUE));
+        double qualityImprovement = toDouble(runtimeResult.getOrDefault("qualityImprovement", 0));
+        int riskEvents = (int) toLong(runtimeResult.getOrDefault("riskEvents", 1));
+        return successRate >= toDouble(rule.get("success_rate_min"))
+            && manualCorrectionRate <= toDouble(rule.get("manual_correction_rate_max"))
+            && durationMs <= toLong(rule.get("duration_ms_max"))
+            && qualityImprovement >= toDouble(rule.get("quality_improvement_min"))
+            && riskEvents <= toLong(rule.get("risk_events_max"));
+    }
+
+    private double toDouble(Object value) {
+        return Double.parseDouble(String.valueOf(value));
+    }
+
+    private long toLong(Object value) {
+        return Long.parseLong(String.valueOf(value));
+    }
+
+    private String nextVersion(String baseVersion) {
+        if (!StringUtils.hasText(baseVersion)) {
+            return "v1.0.1";
+        }
+        String normalized = baseVersion.startsWith("v") ? baseVersion.substring(1) : baseVersion;
+        String[] parts = normalized.split("\\.");
+        List<Integer> numbers = new ArrayList<>();
+        for (String part : parts) {
+            numbers.add(Integer.parseInt(part));
+        }
+        while (numbers.size() < 3) {
+            numbers.add(0);
+        }
+        numbers.set(2, numbers.get(2) + 1);
+        return "v" + numbers.get(0) + "." + numbers.get(1) + "." + numbers.get(2);
+    }
+
+    private String toJson(Object payload) {
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException ex) {

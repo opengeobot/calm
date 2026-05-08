@@ -122,6 +122,8 @@ services:
   frontend:
     build:
       context: ../frontend
+      args:
+        VITE_API_BASE: http://localhost:${BACKEND_PORT:-8080}
     container_name: calm-frontend
     restart: unless-stopped
     profiles: ["full"]

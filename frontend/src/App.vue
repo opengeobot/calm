@@ -3,20 +3,31 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t, locale } = useI18n();
-const apiBase = import.meta.env.VITE_API_BASE || "http://localhost:18080";
+const apiBase = import.meta.env.VITE_API_BASE || "http://localhost:8080";
 const serviceStatus = ref("UNKNOWN");
 const activePage = ref("workspace");
 const loading = ref(false);
 const errorMessage = ref("");
 const rows = ref([]);
+const operationMessage = ref("");
+const selectedJobCode = ref("");
+const selectedRole = ref("OPERATOR");
+const createRiskLevel = ref("LOW");
+const jobInput = ref('{"alert":"null_columns"}');
+const runDataset = ref("customer_profile");
+const runRule = ref("null_check");
+const runAction = ref("repair");
 
 const menuItems = computed(() => [
   { key: "workspace", label: t("pages.workspace"), endpoint: "/api/v1/health" },
   { key: "packs", label: t("pages.packs"), endpoint: "/api/v1/packs" },
   { key: "opc", label: t("pages.opc"), endpoint: "/api/v1/opc/jobs" },
-  { key: "approvals", label: t("pages.approvals"), endpoint: "/api/v1/opc/jobs/sample/approvals" },
+  { key: "approvals", label: t("pages.approvals"), endpoint: "/api/v1/opc/jobs" },
   { key: "audit", label: t("pages.audit"), endpoint: "/api/v1/audit" },
-  { key: "eval", label: t("pages.eval"), endpoint: "/api/v1/opc/jobs/sample/evaluation" },
+  { key: "eval", label: t("pages.eval"), endpoint: "/api/v1/opc/jobs" },
+  { key: "tools", label: t("pages.tools"), endpoint: "/api/v1/tools" },
+  { key: "memory", label: t("pages.memory"), endpoint: "/api/v1/memory/search?keyword=quality&limit=5" },
+  { key: "distill", label: t("pages.distill"), endpoint: "/api/v1/distillation/suggestions" },
 ]);
 
 const pageTitle = computed(() => {
@@ -26,6 +37,10 @@ const pageTitle = computed(() => {
 
 const switchLocale = (event) => {
   locale.value = event.target.value;
+};
+
+const setMessage = (message) => {
+  operationMessage.value = message;
 };
 
 const loadBackendHealth = async () => {
@@ -62,6 +77,23 @@ const normalizeRows = (page, payload) => {
   if (page === "opc") {
     return payload.map((item) => ({
       jobCode: item.job_code,
+      pack: `${item.pack_code}:${item.pack_version}`,
+      status: item.status,
+      risk: item.risk_level,
+    }));
+  }
+  if (page === "approvals") {
+    return payload
+      .filter((item) => item.status === "PENDING_APPROVAL")
+      .map((item) => ({
+        jobCode: item.job_code,
+        status: item.status,
+        risk: item.risk_level,
+      }));
+  }
+  if (page === "eval") {
+    return payload.map((item) => ({
+      jobCode: item.job_code,
       status: item.status,
       risk: item.risk_level,
     }));
@@ -74,12 +106,23 @@ const normalizeRows = (page, payload) => {
       result: item.result,
     }));
   }
-  if (page === "eval") {
+  if (page === "distill") {
     return payload.map((item) => ({
-      successRate: item.success_rate,
-      duration: item.duration_ms,
-      result: item.risk_events,
+      id: item.id,
+      pack: `${item.pack_code}:${item.base_version}`,
+      suggestedVersion: item.suggested_version,
+      status: item.status,
     }));
+  }
+  return payload;
+};
+
+const fetchJson = async (path, options = {}) => {
+  const response = await fetch(`${apiBase}${path}`, options);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = payload?.message || `${t("error")}: ${response.status}`;
+    throw new Error(message);
   }
   return payload;
 };
@@ -95,17 +138,127 @@ const loadPage = async (key) => {
     return;
   }
   try {
-    const response = await fetch(`${apiBase}${item.endpoint}`);
-    if (!response.ok) {
-      throw new Error(`${t("error")}: ${response.status}`);
-    }
-    const payload = await response.json();
+    const payload = await fetchJson(item.endpoint);
     rows.value = normalizeRows(key, payload);
   } catch (error) {
     rows.value = [];
     errorMessage.value = error?.message || t("unknown");
   } finally {
     loading.value = false;
+  }
+};
+
+const createJob = async () => {
+  try {
+    const payload = await fetchJson("/api/v1/opc/jobs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": selectedRole.value,
+      },
+      body: JSON.stringify({
+        packCode: "data-quality-fix",
+        packVersion: "v1.0.0",
+        riskLevel: createRiskLevel.value,
+        inputPayload: jobInput.value,
+      }),
+    });
+    selectedJobCode.value = payload.jobCode || "";
+    setMessage(`${t("createJob")}: ${payload.jobCode} (${payload.status})`);
+    await loadPage("opc");
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const approveJob = async () => {
+  if (!selectedJobCode.value) {
+    setMessage("jobCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/opc/jobs/${selectedJobCode.value}/approve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": "REVIEWER",
+      },
+      body: JSON.stringify({
+        approver: "reviewer",
+        status: "APPROVED",
+        reason: "manual approval",
+      }),
+    });
+    setMessage(`${t("approveJob")}: ${payload.status}`);
+    await loadPage("approvals");
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const runJob = async () => {
+  if (!selectedJobCode.value) {
+    setMessage("jobCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/opc/jobs/${selectedJobCode.value}/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": selectedRole.value,
+      },
+      body: JSON.stringify({
+        rule: runRule.value,
+        dataset: runDataset.value,
+        action: runAction.value,
+        toolCode: "data_quality_tool",
+        memoryKeyword: runDataset.value,
+      }),
+    });
+    setMessage(`${t("runJob")}: ${payload.status || "DONE"}`);
+    await loadPage("opc");
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const loadEvidence = async () => {
+  if (!selectedJobCode.value) {
+    setMessage("jobCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/opc/jobs/${selectedJobCode.value}/evidence`);
+    rows.value = payload;
+    activePage.value = "opc";
+    setMessage(`${t("loadEvidence")}: ${payload.length}`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const loadEvaluation = async () => {
+  if (!selectedJobCode.value) {
+    setMessage("jobCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/opc/jobs/${selectedJobCode.value}/evaluation`);
+    rows.value = payload;
+    activePage.value = "eval";
+    setMessage(`${t("loadEvaluation")}: ${payload.length}`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const loadSuggestions = async () => {
+  try {
+    await loadPage("distill");
+    setMessage(t("loadSuggestions"));
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
   }
 };
 
@@ -158,6 +311,53 @@ onMounted(async () => {
       <section class="panel">
         <h2>{{ pageTitle }}</h2>
         <p class="hint">{{ t("clickHint") }}</p>
+        <p class="hint">{{ t("opsHint") }}</p>
+
+        <div class="ops-grid">
+          <label>
+            jobCode
+            <input v-model="selectedJobCode" type="text" />
+          </label>
+          <label>
+            {{ t("role") }}
+            <select v-model="selectedRole">
+              <option value="OPERATOR">OPERATOR</option>
+              <option value="ADMIN">ADMIN</option>
+            </select>
+          </label>
+          <label>
+            riskLevel
+            <select v-model="createRiskLevel">
+              <option value="LOW">LOW</option>
+              <option value="HIGH">HIGH</option>
+            </select>
+          </label>
+          <label>
+            dataset
+            <input v-model="runDataset" type="text" />
+          </label>
+          <label>
+            rule
+            <input v-model="runRule" type="text" />
+          </label>
+          <label>
+            action
+            <input v-model="runAction" type="text" />
+          </label>
+        </div>
+        <label class="input-block">
+          inputPayload(json-string)
+          <input v-model="jobInput" type="text" />
+        </label>
+        <div class="action-row">
+          <button class="refresh-btn" type="button" @click="createJob">{{ t("createJob") }}</button>
+          <button class="refresh-btn" type="button" @click="approveJob">{{ t("approveJob") }}</button>
+          <button class="refresh-btn" type="button" @click="runJob">{{ t("runJob") }}</button>
+          <button class="refresh-btn" type="button" @click="loadEvidence">{{ t("loadEvidence") }}</button>
+          <button class="refresh-btn" type="button" @click="loadEvaluation">{{ t("loadEvaluation") }}</button>
+          <button class="refresh-btn" type="button" @click="loadSuggestions">{{ t("loadSuggestions") }}</button>
+        </div>
+        <p v-if="operationMessage" class="state">{{ t("message") }}: {{ operationMessage }}</p>
 
         <p v-if="loading" class="state">{{ t("loading") }}</p>
         <p v-else-if="errorMessage" class="state error">{{ errorMessage }}</p>
@@ -304,7 +504,7 @@ h2 {
 
 .hint {
   color: #6b7280;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .state {
@@ -339,6 +539,40 @@ th {
   color: #3b4d46;
 }
 
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ops-grid label,
+.input-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #4b5563;
+}
+
+input,
+select {
+  border: 1px solid #c9dfd6;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.input-block {
+  margin-bottom: 8px;
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .footer {
   margin-top: 14px;
   color: #4b5563;
@@ -347,6 +581,9 @@ th {
 
 @media (max-width: 880px) {
   .content {
+    grid-template-columns: 1fr;
+  }
+  .ops-grid {
     grid-template-columns: 1fr;
   }
 }

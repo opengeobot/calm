@@ -17,9 +17,17 @@ mvn spring-boot:run
 - `GET/POST /api/v1/opc/jobs`
 - `POST /api/v1/opc/jobs/{jobCode}/approve`
 - `POST /api/v1/opc/jobs/{jobCode}/run`
+- `POST /api/v1/opc/jobs/{jobCode}/replay`
 - `GET /api/v1/opc/jobs/{jobCode}/approvals`
 - `GET /api/v1/opc/jobs/{jobCode}/evidence`
 - `GET /api/v1/opc/jobs/{jobCode}/evaluation`
+- `GET /api/v1/opc/jobs/{jobCode}/replays`
+- `GET/POST /api/v1/tools`
+- `GET /api/v1/memory/search`
+- `POST /api/v1/memory`
+- `GET/POST /api/v1/evaluation/rules`
+- `GET /api/v1/distillation/suggestions`
+- `POST /api/v1/distillation/suggestions/{suggestionId}/adopt`
 - `GET /api/v1/audit`
 
 ## Unified Baseline

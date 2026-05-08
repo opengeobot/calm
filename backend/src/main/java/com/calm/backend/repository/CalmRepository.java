@@ -91,6 +91,19 @@ public class CalmRepository {
         );
     }
 
+    public Map<String, Object> getPack(String packCode, String version) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT pack_code, version, status, gray_percent, rollback_version, description, created_at
+            FROM capability_packs
+            WHERE pack_code = :packCode AND version = :version
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("packCode", packCode).addValue("version", version)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public int createPack(Map<String, Object> request) {
         return namedParameterJdbcTemplate.update(
             "INSERT INTO capability_packs (pack_code, version, status, gray_percent, description) VALUES (:packCode, :version, :status, :grayPercent, :description)",
@@ -134,6 +147,19 @@ public class CalmRepository {
                 .addValue("inputPayload", request.get("inputPayload"))
                 .addValue("updatedAt", nowTs())
         );
+    }
+
+    public Map<String, Object> getOpcJob(String jobCode) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT job_code, pack_code, pack_version, status, risk_level, input_payload, created_at, updated_at
+            FROM opc_jobs
+            WHERE job_code = :jobCode
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("jobCode", jobCode)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     public int updateOpcStatus(String jobCode, String status) {
@@ -210,6 +236,222 @@ public class CalmRepository {
             """
             SELECT job_code, success_rate, manual_correction_rate, duration_ms, quality_improvement, risk_events, created_at
             FROM evaluation_metrics
+            WHERE job_code = :jobCode
+            ORDER BY created_at DESC
+            """,
+            new MapSqlParameterSource().addValue("jobCode", jobCode)
+        );
+    }
+
+    public List<Map<String, Object>> listTools() {
+        return jdbcTemplate.queryForList(
+            """
+            SELECT tool_code, tool_name, schema_json, required_role, audit_strategy, enabled, created_at, updated_at
+            FROM tool_registry
+            ORDER BY created_at DESC
+            """
+        );
+    }
+
+    public int upsertTool(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO tool_registry (tool_code, tool_name, schema_json, required_role, audit_strategy, enabled, updated_at)
+            VALUES (:toolCode, :toolName, CAST(:schemaJson AS jsonb), :requiredRole, :auditStrategy, :enabled, :updatedAt)
+            ON CONFLICT (tool_code)
+            DO UPDATE SET tool_name = EXCLUDED.tool_name,
+                schema_json = EXCLUDED.schema_json,
+                required_role = EXCLUDED.required_role,
+                audit_strategy = EXCLUDED.audit_strategy,
+                enabled = EXCLUDED.enabled,
+                updated_at = EXCLUDED.updated_at
+            """,
+            new MapSqlParameterSource()
+                .addValue("toolCode", request.get("toolCode"))
+                .addValue("toolName", request.get("toolName"))
+                .addValue("schemaJson", request.get("schemaJson"))
+                .addValue("requiredRole", request.getOrDefault("requiredRole", "OPERATOR"))
+                .addValue("auditStrategy", request.getOrDefault("auditStrategy", "FULL"))
+                .addValue("enabled", request.getOrDefault("enabled", true))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public Map<String, Object> getTool(String toolCode) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT tool_code, tool_name, schema_json, required_role, audit_strategy, enabled, created_at, updated_at
+            FROM tool_registry
+            WHERE tool_code = :toolCode
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("toolCode", toolCode)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public List<Map<String, Object>> searchMemory(String keyword, int limit) {
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, memory_type, title, content, tags, source, created_by, created_at
+            FROM memory_documents
+            WHERE title ILIKE :keyword OR content ILIKE :keyword OR tags ILIKE :keyword
+            ORDER BY created_at DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource()
+                .addValue("keyword", "%" + keyword + "%")
+                .addValue("limit", Math.max(1, Math.min(limit, 20)))
+        );
+    }
+
+    public int createMemory(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO memory_documents (memory_type, title, content, tags, source, created_by)
+            VALUES (:memoryType, :title, :content, :tags, :source, :createdBy)
+            """,
+            new MapSqlParameterSource()
+                .addValue("memoryType", request.getOrDefault("memoryType", "DOC"))
+                .addValue("title", request.get("title"))
+                .addValue("content", request.get("content"))
+                .addValue("tags", request.getOrDefault("tags", ""))
+                .addValue("source", request.getOrDefault("source", "manual"))
+                .addValue("createdBy", request.getOrDefault("createdBy", "system"))
+        );
+    }
+
+    public List<Map<String, Object>> listEvaluationRules() {
+        return jdbcTemplate.queryForList(
+            """
+            SELECT rule_code, success_rate_min, manual_correction_rate_max, duration_ms_max,
+                quality_improvement_min, risk_events_max, enabled, updated_by, updated_at
+            FROM evaluation_rules
+            ORDER BY updated_at DESC
+            """
+        );
+    }
+
+    public Map<String, Object> getDefaultEvaluationRule() {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT rule_code, success_rate_min, manual_correction_rate_max, duration_ms_max,
+                quality_improvement_min, risk_events_max, enabled, updated_by, updated_at
+            FROM evaluation_rules
+            WHERE enabled = true
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            new MapSqlParameterSource()
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int upsertEvaluationRule(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO evaluation_rules (
+                rule_code, success_rate_min, manual_correction_rate_max, duration_ms_max,
+                quality_improvement_min, risk_events_max, enabled, updated_by, updated_at
+            )
+            VALUES (
+                :ruleCode, :successRateMin, :manualCorrectionRateMax, :durationMsMax,
+                :qualityImprovementMin, :riskEventsMax, :enabled, :updatedBy, :updatedAt
+            )
+            ON CONFLICT (rule_code)
+            DO UPDATE SET success_rate_min = EXCLUDED.success_rate_min,
+                manual_correction_rate_max = EXCLUDED.manual_correction_rate_max,
+                duration_ms_max = EXCLUDED.duration_ms_max,
+                quality_improvement_min = EXCLUDED.quality_improvement_min,
+                risk_events_max = EXCLUDED.risk_events_max,
+                enabled = EXCLUDED.enabled,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = EXCLUDED.updated_at
+            """,
+            new MapSqlParameterSource()
+                .addValue("ruleCode", request.get("ruleCode"))
+                .addValue("successRateMin", request.get("successRateMin"))
+                .addValue("manualCorrectionRateMax", request.get("manualCorrectionRateMax"))
+                .addValue("durationMsMax", request.get("durationMsMax"))
+                .addValue("qualityImprovementMin", request.get("qualityImprovementMin"))
+                .addValue("riskEventsMax", request.get("riskEventsMax"))
+                .addValue("enabled", request.getOrDefault("enabled", true))
+                .addValue("updatedBy", request.getOrDefault("updatedBy", "system"))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public int createDistillationSuggestion(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO distillation_suggestions (
+                job_code, pack_code, base_version, suggested_version, summary, confidence, status, created_by
+            )
+            VALUES (
+                :jobCode, :packCode, :baseVersion, :suggestedVersion, :summary, :confidence, :status, :createdBy
+            )
+            """,
+            new MapSqlParameterSource()
+                .addValue("jobCode", request.get("jobCode"))
+                .addValue("packCode", request.get("packCode"))
+                .addValue("baseVersion", request.get("baseVersion"))
+                .addValue("suggestedVersion", request.get("suggestedVersion"))
+                .addValue("summary", request.get("summary"))
+                .addValue("confidence", request.getOrDefault("confidence", 50))
+                .addValue("status", request.getOrDefault("status", "PENDING"))
+                .addValue("createdBy", request.getOrDefault("createdBy", "system"))
+        );
+    }
+
+    public List<Map<String, Object>> listDistillationSuggestions() {
+        return jdbcTemplate.queryForList(
+            """
+            SELECT id, job_code, pack_code, base_version, suggested_version, summary, confidence, status, created_by, created_at
+            FROM distillation_suggestions
+            ORDER BY created_at DESC
+            """
+        );
+    }
+
+    public Map<String, Object> getDistillationSuggestion(long suggestionId) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, job_code, pack_code, base_version, suggested_version, summary, confidence, status, created_by, created_at
+            FROM distillation_suggestions
+            WHERE id = :suggestionId
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("suggestionId", suggestionId)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int updateDistillationStatus(long suggestionId, String status) {
+        return namedParameterJdbcTemplate.update(
+            "UPDATE distillation_suggestions SET status = :status WHERE id = :suggestionId",
+            new MapSqlParameterSource().addValue("status", status).addValue("suggestionId", suggestionId)
+        );
+    }
+
+    public int createReplayRun(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO replay_runs (job_code, pack_code, pack_version, result)
+            VALUES (:jobCode, :packCode, :packVersion, CAST(:result AS jsonb))
+            """,
+            new MapSqlParameterSource()
+                .addValue("jobCode", request.get("jobCode"))
+                .addValue("packCode", request.get("packCode"))
+                .addValue("packVersion", request.get("packVersion"))
+                .addValue("result", request.get("result"))
+        );
+    }
+
+    public List<Map<String, Object>> listReplayRuns(String jobCode) {
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, job_code, pack_code, pack_version, result, created_at
+            FROM replay_runs
             WHERE job_code = :jobCode
             ORDER BY created_at DESC
             """,
