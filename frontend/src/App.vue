@@ -3,7 +3,20 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t, locale } = useI18n();
-const apiBase = import.meta.env.VITE_API_BASE || "http://localhost:8080";
+const resolveApiBase = () => {
+  const configured = import.meta.env.VITE_API_BASE;
+  if (configured && String(configured).trim()) {
+    return String(configured).trim().replace(/\/$/, "");
+  }
+  const protocol = window.location.protocol;
+  const host = window.location.hostname || "localhost";
+  // In docker full profile, frontend commonly runs on 15173 while backend maps to 58080.
+  if (window.location.port === "15173") {
+    return `${protocol}//${host}:58080`;
+  }
+  return `${protocol}//${host}:8080`;
+};
+const apiBase = resolveApiBase();
 const serviceStatus = ref("UNKNOWN");
 const activePage = ref("workspace");
 const loading = ref(false);
@@ -17,6 +30,11 @@ const jobInput = ref('{"alert":"null_columns"}');
 const runDataset = ref("customer_profile");
 const runRule = ref("null_check");
 const runAction = ref("repair");
+const dashboardDays = ref(14);
+const phase2ActionCode = ref("");
+const phase2ActionTitle = ref("");
+const phase2OwnerRole = ref("OPC_OWNER");
+const phase2ActionStatus = ref("TODO");
 
 const menuItems = computed(() => [
   { key: "workspace", label: t("pages.workspace"), endpoint: "/api/v1/health" },
@@ -28,6 +46,8 @@ const menuItems = computed(() => [
   { key: "tools", label: t("pages.tools"), endpoint: "/api/v1/tools" },
   { key: "memory", label: t("pages.memory"), endpoint: "/api/v1/memory/search?keyword=quality&limit=5" },
   { key: "distill", label: t("pages.distill"), endpoint: "/api/v1/distillation/suggestions" },
+  { key: "phase2", label: t("pages.phase2"), endpoint: "/api/v1/phase2/dashboard?days=14" },
+  { key: "readiness", label: t("pages.readiness"), endpoint: "/api/v1/stages/readiness" },
 ]);
 
 const pageTitle = computed(() => {
@@ -63,6 +83,9 @@ const normalizeRows = (page, payload) => {
       { key: t("fields.backend"), value: payload.status || "UNKNOWN", status: t("fields.moduleReady") },
       { key: "time", value: payload.time || "-", status: "OK" },
     ];
+  }
+  if (page === "readiness") {
+    return [payload];
   }
   if (!Array.isArray(payload)) {
     return [];
@@ -113,6 +136,19 @@ const normalizeRows = (page, payload) => {
       suggestedVersion: item.suggested_version,
       status: item.status,
     }));
+  }
+  if (page === "phase2") {
+    if (Array.isArray(payload)) {
+      return payload.map((item) => ({
+        actionCode: item.action_code,
+        title: item.title,
+        priority: item.priority,
+        ownerRole: item.owner_role,
+        status: item.status,
+        dueDate: item.due_date,
+      }));
+    }
+    return [payload];
   }
   return payload;
 };
@@ -262,6 +298,81 @@ const loadSuggestions = async () => {
   }
 };
 
+const loadPhase2Dashboard = async () => {
+  try {
+    const payload = await fetchJson(`/api/v1/phase2/dashboard?days=${dashboardDays.value}`);
+    rows.value = normalizeRows("phase2", payload);
+    activePage.value = "phase2";
+    setMessage(`phase2 dashboard loaded(${dashboardDays.value}d)`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const loadPhase2Actions = async () => {
+  try {
+    const payload = await fetchJson("/api/v1/phase2/actions");
+    rows.value = normalizeRows("phase2", payload);
+    activePage.value = "phase2";
+    setMessage(`phase2 actions loaded: ${payload.length}`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const createPhase2Action = async () => {
+  if (!phase2ActionCode.value || !phase2ActionTitle.value) {
+    setMessage("actionCode/title is required");
+    return;
+  }
+  try {
+    await fetchJson("/api/v1/phase2/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": "REVIEWER",
+      },
+      body: JSON.stringify({
+        actionCode: phase2ActionCode.value,
+        title: phase2ActionTitle.value,
+        ownerRole: phase2OwnerRole.value,
+        status: phase2ActionStatus.value,
+        actionType: "运营",
+        priority: "P1",
+        acceptanceCriteria: "满足第二阶段指标阈值",
+      }),
+    });
+    setMessage(`phase2 action created: ${phase2ActionCode.value}`);
+    await loadPhase2Actions();
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const markPhase2ActionDone = async () => {
+  if (!phase2ActionCode.value) {
+    setMessage("actionCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/phase2/actions/${phase2ActionCode.value}/status`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": "REVIEWER",
+      },
+      body: JSON.stringify({
+        status: "DONE",
+        notes: "completed in console",
+      }),
+    });
+    setMessage(`phase2 action updated: ${payload.status}`);
+    await loadPhase2Actions();
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
 const refreshCurrent = () => {
   loadPage(activePage.value);
 };
@@ -323,6 +434,7 @@ onMounted(async () => {
             <select v-model="selectedRole">
               <option value="OPERATOR">OPERATOR</option>
               <option value="ADMIN">ADMIN</option>
+              <option value="REVIEWER">REVIEWER</option>
             </select>
           </label>
           <label>
@@ -344,6 +456,10 @@ onMounted(async () => {
             action
             <input v-model="runAction" type="text" />
           </label>
+          <label>
+            phase2Days
+            <input v-model="dashboardDays" type="number" min="1" max="90" />
+          </label>
         </div>
         <label class="input-block">
           inputPayload(json-string)
@@ -356,6 +472,35 @@ onMounted(async () => {
           <button class="refresh-btn" type="button" @click="loadEvidence">{{ t("loadEvidence") }}</button>
           <button class="refresh-btn" type="button" @click="loadEvaluation">{{ t("loadEvaluation") }}</button>
           <button class="refresh-btn" type="button" @click="loadSuggestions">{{ t("loadSuggestions") }}</button>
+          <button class="refresh-btn" type="button" @click="loadPhase2Dashboard">{{ t("loadPhase2Dashboard") }}</button>
+          <button class="refresh-btn" type="button" @click="loadPhase2Actions">{{ t("loadPhase2Actions") }}</button>
+        </div>
+        <div class="ops-grid">
+          <label>
+            actionCode
+            <input v-model="phase2ActionCode" type="text" />
+          </label>
+          <label>
+            actionTitle
+            <input v-model="phase2ActionTitle" type="text" />
+          </label>
+          <label>
+            ownerRole
+            <input v-model="phase2OwnerRole" type="text" />
+          </label>
+          <label>
+            actionStatus
+            <select v-model="phase2ActionStatus">
+              <option value="TODO">TODO</option>
+              <option value="DOING">DOING</option>
+              <option value="DONE">DONE</option>
+              <option value="BLOCKED">BLOCKED</option>
+            </select>
+          </label>
+        </div>
+        <div class="action-row">
+          <button class="refresh-btn" type="button" @click="createPhase2Action">{{ t("createPhase2Action") }}</button>
+          <button class="refresh-btn" type="button" @click="markPhase2ActionDone">{{ t("markPhase2ActionDone") }}</button>
         </div>
         <p v-if="operationMessage" class="state">{{ t("message") }}: {{ operationMessage }}</p>
 
@@ -381,7 +526,7 @@ onMounted(async () => {
     </section>
 
     <footer class="footer">
-      {{ t("status.healthy") }}: {{ serviceStatus }} | {{ t("status.running") }}
+      {{ t("status.healthy") }}: {{ serviceStatus }} | {{ t("status.running") }} | API: {{ apiBase }}
     </footer>
   </main>
 </template>

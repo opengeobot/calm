@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlatformController {
 
     private static final Set<String> RUNNABLE_STATUSES = Set.of("PENDING", "APPROVED");
+    private static final Set<String> ACTION_STATUSES = Set.of("TODO", "DOING", "DONE", "BLOCKED");
     private final CalmRepository calmRepository;
     private final RoleGuard roleGuard;
     private final RuntimeClient runtimeClient;
@@ -470,6 +471,60 @@ public class PlatformController {
     @GetMapping("/audit")
     public List<Map<String, Object>> listAudit() {
         return calmRepository.listAudit();
+    }
+
+    @GetMapping("/phase2/dashboard")
+    public Map<String, Object> getPhase2Dashboard(@RequestParam(defaultValue = "14") Integer days) {
+        return calmRepository.getPhase2Dashboard(days);
+    }
+
+    @GetMapping("/stages/readiness")
+    public Map<String, Object> getStagesReadiness() {
+        return calmRepository.getStageReadiness();
+    }
+
+    @GetMapping("/phase2/actions")
+    public List<Map<String, Object>> listPhase2Actions() {
+        return calmRepository.listPhase2Actions();
+    }
+
+    @PostMapping("/phase2/actions")
+    public ResponseEntity<Map<String, Object>> createPhase2Action(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        validateRequired(request, "actionCode", "title", "ownerRole");
+        calmRepository.createPhase2Action(request);
+        insertAudit("create_phase2_action", String.valueOf(request.get("actionCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @PostMapping("/phase2/actions/{actionCode}/status")
+    public ResponseEntity<Map<String, Object>> updatePhase2ActionStatus(
+        @PathVariable String actionCode,
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        validateRequired(request, "status");
+        String status = String.valueOf(request.get("status")).toUpperCase(Locale.ROOT);
+        if (!ACTION_STATUSES.contains(status)) {
+            throw new IllegalArgumentException("INVALID_STATUS");
+        }
+        String notes = String.valueOf(request.getOrDefault("notes", ""));
+        int updated = calmRepository.updatePhase2ActionStatus(actionCode, status, notes);
+        if (updated <= 0) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        insertAudit(
+            "update_phase2_action_status",
+            actionCode,
+            role,
+            "SUCCESS",
+            Map.of("status", status, "notes", notes)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "actionCode", actionCode, "status", status));
     }
 
     private void validateRequired(Map<String, Object> request, String... keys) {

@@ -2,6 +2,7 @@ package com.calm.backend.repository;
 
 import java.time.Instant;
 import java.sql.Timestamp;
+import java.sql.Date;
 import java.util.List;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -479,6 +480,287 @@ public class CalmRepository {
         return jdbcTemplate.queryForList(
             "SELECT actor, action, target, result, trace_id, payload, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 100"
         );
+    }
+
+    public Map<String, Object> getPhase2Dashboard(Integer days) {
+        int safeDays = Math.max(1, Math.min(days == null ? 14 : days, 90));
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("days", safeDays);
+        String metricsSql = """
+            SELECT
+                COUNT(DISTINCT j.job_code) AS total_runs,
+                COUNT(DISTINCT CASE WHEN j.status = 'DONE' THEN j.job_code END) AS closed_runs,
+                COUNT(DISTINCT CASE WHEN j.status IN ('PENDING_APPROVAL', 'APPROVED') THEN j.job_code END) AS manual_intervention_runs,
+                COUNT(DISTINCT CASE WHEN j.risk_level = 'HIGH' THEN j.job_code END) AS high_risk_runs,
+                COUNT(DISTINCT CASE WHEN j.risk_level = 'HIGH' AND a.status = 'APPROVED' THEN j.job_code END) AS approved_high_risk_runs
+            FROM opc_jobs j
+            LEFT JOIN approvals a ON a.job_code = j.job_code
+            WHERE j.created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """;
+        Map<String, Object> metric = namedParameterJdbcTemplate.queryForMap(metricsSql, params);
+        long totalRuns = toLong(metric.get("total_runs"));
+        long closedRuns = toLong(metric.get("closed_runs"));
+        long manualRuns = toLong(metric.get("manual_intervention_runs"));
+        long highRiskRuns = toLong(metric.get("high_risk_runs"));
+        long approvedHighRiskRuns = toLong(metric.get("approved_high_risk_runs"));
+        double e2eSuccessRate = ratio(closedRuns, totalRuns);
+        double manualInterventionRate = ratio(manualRuns, totalRuns);
+        double highRiskApprovalHitRate = ratio(approvedHighRiskRuns, highRiskRuns);
+
+        String traceSql = """
+            SELECT
+                COUNT(DISTINCT j.job_code) AS key_runs,
+                COUNT(DISTINCT CASE WHEN e.job_code IS NOT NULL THEN j.job_code END) AS traceable_runs
+            FROM opc_jobs j
+            LEFT JOIN evidence_records e ON e.job_code = j.job_code
+            WHERE j.created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """;
+        Map<String, Object> trace = namedParameterJdbcTemplate.queryForMap(traceSql, params);
+        long keyRuns = toLong(trace.get("key_runs"));
+        long traceableRuns = toLong(trace.get("traceable_runs"));
+        double traceabilityRate = ratio(traceableRuns, keyRuns);
+
+        String actionSql = """
+            SELECT
+                COUNT(*) AS total_actions,
+                COUNT(*) FILTER (WHERE status = 'DONE') AS done_actions,
+                COUNT(*) FILTER (WHERE status = 'BLOCKED') AS blocked_actions,
+                COUNT(*) FILTER (WHERE status <> 'DONE' AND due_date IS NOT NULL AND due_date < CURRENT_DATE) AS overdue_actions
+            FROM phase2_action_items
+            """;
+        Map<String, Object> action = namedParameterJdbcTemplate.queryForMap(actionSql, new MapSqlParameterSource());
+        long totalActions = toLong(action.get("total_actions"));
+        long doneActions = toLong(action.get("done_actions"));
+
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("windowDays", safeDays);
+        result.put("totalRuns", totalRuns);
+        result.put("closedRuns", closedRuns);
+        result.put("e2eSuccessRate", e2eSuccessRate);
+        result.put("manualInterventionRate", manualInterventionRate);
+        result.put("highRiskApprovalHitRate", highRiskApprovalHitRate);
+        result.put("traceabilityRate", traceabilityRate);
+        result.put("totalActions", totalActions);
+        result.put("doneActions", doneActions);
+        result.put("actionDoneRate", ratio(doneActions, totalActions));
+        result.put("blockedActions", toLong(action.get("blocked_actions")));
+        result.put("overdueActions", toLong(action.get("overdue_actions")));
+        return result;
+    }
+
+    public List<Map<String, Object>> listPhase2Actions() {
+        return jdbcTemplate.queryForList(
+            """
+            SELECT action_code, title, action_type, priority, owner_role, due_date, status,
+                acceptance_criteria, notes, created_at, updated_at
+            FROM phase2_action_items
+            ORDER BY priority, due_date NULLS LAST, created_at DESC
+            """
+        );
+    }
+
+    public int createPhase2Action(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO phase2_action_items (
+                action_code, title, action_type, priority, owner_role, due_date,
+                status, acceptance_criteria, notes, updated_at
+            )
+            VALUES (
+                :actionCode, :title, :actionType, :priority, :ownerRole, :dueDate,
+                :status, :acceptanceCriteria, :notes, :updatedAt
+            )
+            """,
+            new MapSqlParameterSource()
+                .addValue("actionCode", request.get("actionCode"))
+                .addValue("title", request.get("title"))
+                .addValue("actionType", request.getOrDefault("actionType", "运营"))
+                .addValue("priority", request.getOrDefault("priority", "P2"))
+                .addValue("ownerRole", request.get("ownerRole"))
+                .addValue("dueDate", parseDate(request.get("dueDate")))
+                .addValue("status", request.getOrDefault("status", "TODO"))
+                .addValue("acceptanceCriteria", request.getOrDefault("acceptanceCriteria", ""))
+                .addValue("notes", request.getOrDefault("notes", ""))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public int updatePhase2ActionStatus(String actionCode, String status, String notes) {
+        return namedParameterJdbcTemplate.update(
+            """
+            UPDATE phase2_action_items
+            SET status = :status, notes = :notes, updated_at = :updatedAt
+            WHERE action_code = :actionCode
+            """,
+            new MapSqlParameterSource()
+                .addValue("status", status)
+                .addValue("notes", notes == null ? "" : notes)
+                .addValue("updatedAt", nowTs())
+                .addValue("actionCode", actionCode)
+        );
+    }
+
+    public Map<String, Object> getStageReadiness() {
+        Map<String, Object> phase1Metric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(DISTINCT j.job_code) FILTER (WHERE j.status = 'DONE') AS done_runs,
+                COUNT(DISTINCT j.job_code) FILTER (WHERE j.risk_level = 'HIGH') AS high_risk_runs,
+                COUNT(DISTINCT j.job_code) FILTER (WHERE j.risk_level = 'HIGH' AND a.status = 'APPROVED') AS high_risk_approved_runs
+            FROM opc_jobs j
+            LEFT JOIN approvals a ON a.job_code = j.job_code
+            """
+        );
+        boolean phase1ClosedLoop = toLong(phase1Metric.get("done_runs")) > 0;
+        boolean phase1GovernanceEffective = toLong(phase1Metric.get("high_risk_runs")) == 0
+            || toLong(phase1Metric.get("high_risk_runs")) == toLong(phase1Metric.get("high_risk_approved_runs"));
+
+        Map<String, Object> packMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'published') AS published_count,
+                COUNT(*) FILTER (WHERE status = 'rolledback') AS rolledback_count
+            FROM capability_packs
+            """
+        );
+        boolean phase1PackLifecycle = toLong(packMetric.get("published_count")) > 0 && toLong(packMetric.get("rolledback_count")) > 0;
+
+        Map<String, Object> traceMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(DISTINCT j.job_code) AS total_jobs,
+                COUNT(DISTINCT CASE WHEN e.job_code IS NOT NULL THEN j.job_code END) AS jobs_with_evidence
+            FROM opc_jobs j
+            LEFT JOIN evidence_records e ON e.job_code = j.job_code
+            """
+        );
+        boolean phase1AuditReady = toLong(traceMetric.get("total_jobs")) > 0
+            && toLong(traceMetric.get("total_jobs")) == toLong(traceMetric.get("jobs_with_evidence"));
+
+        Map<String, Object> evalMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COALESCE(AVG(success_rate), 0) AS avg_success_rate,
+                COALESCE(AVG(manual_correction_rate), 100) AS avg_manual_rate,
+                COALESCE(SUM(risk_events), 0) AS total_risk_events
+            FROM evaluation_metrics
+            WHERE created_at >= CURRENT_TIMESTAMP - INTERVAL '14 day'
+            """
+        );
+        boolean phase1EvaluationPass = toDouble(evalMetric.get("avg_success_rate")) >= 80
+            && toDouble(evalMetric.get("avg_manual_rate")) <= 30
+            && toLong(evalMetric.get("total_risk_events")) == 0;
+
+        Map<String, Object> learnMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(*) AS suggestion_count,
+                COUNT(*) FILTER (WHERE status IN ('ADOPTED', 'PENDING')) AS valid_suggestion_count
+            FROM distillation_suggestions
+            """
+        );
+        boolean phase1LearningReady = toLong(learnMetric.get("suggestion_count")) > 0
+            && toLong(learnMetric.get("valid_suggestion_count")) > 0;
+
+        boolean phase1Ready = phase1ClosedLoop
+            && phase1PackLifecycle
+            && phase1AuditReady
+            && phase1GovernanceEffective
+            && phase1EvaluationPass
+            && phase1LearningReady;
+
+        Map<String, Object> phase2CoverageMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(DISTINCT pack_code) AS pack_coverage,
+                COUNT(*) FILTER (WHERE status = 'DONE') AS done_runs
+            FROM opc_jobs
+            """
+        );
+        boolean phase2CoverageReady = toLong(phase2CoverageMetric.get("pack_coverage")) >= 3
+            && toLong(phase2CoverageMetric.get("done_runs")) >= 3;
+
+        Map<String, Object> phase2ChainMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT COUNT(*) AS chain_records
+            FROM evidence_records
+            WHERE step_name = 'phase2_chain_completed'
+            """
+        );
+        boolean phase2ChainReady = toLong(phase2ChainMetric.get("chain_records")) > 0;
+
+        Map<String, Object> phase2OpsMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(*) AS total_actions,
+                COUNT(*) FILTER (WHERE status = 'DONE') AS done_actions
+            FROM phase2_action_items
+            """
+        );
+        boolean phase2OpsReady = toLong(phase2OpsMetric.get("total_actions")) > 0
+            && toLong(phase2OpsMetric.get("done_actions")) > 0;
+
+        Map<String, Object> dashboard = getPhase2Dashboard(14);
+        boolean phase2KpiReady = toDouble(dashboard.get("e2eSuccessRate")) >= 85
+            && toDouble(dashboard.get("manualInterventionRate")) <= 25
+            && toDouble(dashboard.get("highRiskApprovalHitRate")) >= 100
+            && toDouble(dashboard.get("traceabilityRate")) >= 100;
+
+        boolean phase2Ready = phase2CoverageReady && phase2ChainReady && phase2OpsReady && phase2KpiReady;
+
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("phase1Ready", phase1Ready);
+        result.put("phase2Ready", phase2Ready);
+        result.put("canStartPhase3", phase1Ready && phase2Ready);
+        result.put(
+            "phase1Checks",
+            Map.of(
+                "closedLoop", phase1ClosedLoop,
+                "packLifecycle", phase1PackLifecycle,
+                "auditReady", phase1AuditReady,
+                "governanceEffective", phase1GovernanceEffective,
+                "evaluationPass", phase1EvaluationPass,
+                "learningReady", phase1LearningReady
+            )
+        );
+        result.put(
+            "phase2Checks",
+            Map.of(
+                "coverageReady", phase2CoverageReady,
+                "chainReady", phase2ChainReady,
+                "opsReady", phase2OpsReady,
+                "kpiReady", phase2KpiReady
+            )
+        );
+        result.put("phase2Dashboard", dashboard);
+        return result;
+    }
+
+    private double ratio(long numerator, long denominator) {
+        if (denominator <= 0) {
+            return 0D;
+        }
+        return Math.round((numerator * 10000.0) / denominator) / 100.0;
+    }
+
+    private long toLong(Object value) {
+        if (value == null) {
+            return 0L;
+        }
+        return Long.parseLong(String.valueOf(value));
+    }
+
+    private double toDouble(Object value) {
+        if (value == null) {
+            return 0D;
+        }
+        return Double.parseDouble(String.valueOf(value));
+    }
+
+    private Date parseDate(Object value) {
+        if (value == null || String.valueOf(value).isBlank()) {
+            return null;
+        }
+        return Date.valueOf(String.valueOf(value));
     }
 
     private Timestamp nowTs() {
