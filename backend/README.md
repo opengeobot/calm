@@ -29,6 +29,14 @@ mvn spring-boot:run
 - `GET /api/v1/distillation/suggestions`
 - `POST /api/v1/distillation/suggestions/{suggestionId}/adopt`
 - `GET /api/v1/audit`
+- `GET /api/v1/phase2/dashboard`
+- `GET /api/v1/stages/readiness`
+- `GET/POST /api/v1/phase2/actions`
+- `POST /api/v1/phase2/actions/{actionCode}/status`
+- `GET /api/v1/phase3/dashboard`
+- `GET /api/v1/phase3/readiness`
+- `GET/POST /api/v1/phase3/actions`
+- `POST /api/v1/phase3/actions/{actionCode}/status`
 
 ## Unified Baseline
 
@@ -36,4 +44,3 @@ mvn spring-boot:run
 - 统一国际化：`i18n/messages_zh.properties` + `i18n/messages_en.properties`
 - 统一数据字典：`dictionary_entries`
 - 统一系统配置：`system_configs`
-

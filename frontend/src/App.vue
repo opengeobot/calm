@@ -31,10 +31,15 @@ const runDataset = ref("customer_profile");
 const runRule = ref("null_check");
 const runAction = ref("repair");
 const dashboardDays = ref(14);
+const phase3DashboardDays = ref(28);
 const phase2ActionCode = ref("");
 const phase2ActionTitle = ref("");
 const phase2OwnerRole = ref("OPC_OWNER");
 const phase2ActionStatus = ref("TODO");
+const phase3ActionCode = ref("");
+const phase3ActionTitle = ref("");
+const phase3OwnerRole = ref("PLATFORM_ENGINEER");
+const phase3ActionStatus = ref("TODO");
 
 const menuItems = computed(() => [
   { key: "workspace", label: t("pages.workspace"), endpoint: "/api/v1/health" },
@@ -47,6 +52,7 @@ const menuItems = computed(() => [
   { key: "memory", label: t("pages.memory"), endpoint: "/api/v1/memory/search?keyword=quality&limit=5" },
   { key: "distill", label: t("pages.distill"), endpoint: "/api/v1/distillation/suggestions" },
   { key: "phase2", label: t("pages.phase2"), endpoint: "/api/v1/phase2/dashboard?days=14" },
+  { key: "phase3", label: t("pages.phase3"), endpoint: "/api/v1/phase3/dashboard?days=28" },
   { key: "readiness", label: t("pages.readiness"), endpoint: "/api/v1/stages/readiness" },
 ]);
 
@@ -138,6 +144,19 @@ const normalizeRows = (page, payload) => {
     }));
   }
   if (page === "phase2") {
+    if (Array.isArray(payload)) {
+      return payload.map((item) => ({
+        actionCode: item.action_code,
+        title: item.title,
+        priority: item.priority,
+        ownerRole: item.owner_role,
+        status: item.status,
+        dueDate: item.due_date,
+      }));
+    }
+    return [payload];
+  }
+  if (page === "phase3") {
     if (Array.isArray(payload)) {
       return payload.map((item) => ({
         actionCode: item.action_code,
@@ -309,12 +328,34 @@ const loadPhase2Dashboard = async () => {
   }
 };
 
+const loadPhase3Dashboard = async () => {
+  try {
+    const payload = await fetchJson(`/api/v1/phase3/dashboard?days=${phase3DashboardDays.value}`);
+    rows.value = normalizeRows("phase3", payload);
+    activePage.value = "phase3";
+    setMessage(`phase3 dashboard loaded(${phase3DashboardDays.value}d)`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
 const loadPhase2Actions = async () => {
   try {
     const payload = await fetchJson("/api/v1/phase2/actions");
     rows.value = normalizeRows("phase2", payload);
     activePage.value = "phase2";
     setMessage(`phase2 actions loaded: ${payload.length}`);
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const loadPhase3Actions = async () => {
+  try {
+    const payload = await fetchJson("/api/v1/phase3/actions");
+    rows.value = normalizeRows("phase3", payload);
+    activePage.value = "phase3";
+    setMessage(`phase3 actions loaded: ${payload.length}`);
   } catch (error) {
     setMessage(error?.message || t("unknown"));
   }
@@ -349,6 +390,35 @@ const createPhase2Action = async () => {
   }
 };
 
+const createPhase3Action = async () => {
+  if (!phase3ActionCode.value || !phase3ActionTitle.value) {
+    setMessage("phase3 actionCode/title is required");
+    return;
+  }
+  try {
+    await fetchJson("/api/v1/phase3/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": "REVIEWER",
+      },
+      body: JSON.stringify({
+        actionCode: phase3ActionCode.value,
+        title: phase3ActionTitle.value,
+        ownerRole: phase3OwnerRole.value,
+        status: phase3ActionStatus.value,
+        actionType: "企业级运营",
+        priority: "P1",
+        acceptanceCriteria: "满足第三阶段核心指标阈值",
+      }),
+    });
+    setMessage(`phase3 action created: ${phase3ActionCode.value}`);
+    await loadPhase3Actions();
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
 const markPhase2ActionDone = async () => {
   if (!phase2ActionCode.value) {
     setMessage("actionCode is required");
@@ -368,6 +438,30 @@ const markPhase2ActionDone = async () => {
     });
     setMessage(`phase2 action updated: ${payload.status}`);
     await loadPhase2Actions();
+  } catch (error) {
+    setMessage(error?.message || t("unknown"));
+  }
+};
+
+const markPhase3ActionDone = async () => {
+  if (!phase3ActionCode.value) {
+    setMessage("phase3 actionCode is required");
+    return;
+  }
+  try {
+    const payload = await fetchJson(`/api/v1/phase3/actions/${phase3ActionCode.value}/status`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": "REVIEWER",
+      },
+      body: JSON.stringify({
+        status: "DONE",
+        notes: "completed in console",
+      }),
+    });
+    setMessage(`phase3 action updated: ${payload.status}`);
+    await loadPhase3Actions();
   } catch (error) {
     setMessage(error?.message || t("unknown"));
   }
@@ -460,6 +554,10 @@ onMounted(async () => {
             phase2Days
             <input v-model="dashboardDays" type="number" min="1" max="90" />
           </label>
+          <label>
+            phase3Days
+            <input v-model="phase3DashboardDays" type="number" min="1" max="180" />
+          </label>
         </div>
         <label class="input-block">
           inputPayload(json-string)
@@ -474,6 +572,8 @@ onMounted(async () => {
           <button class="refresh-btn" type="button" @click="loadSuggestions">{{ t("loadSuggestions") }}</button>
           <button class="refresh-btn" type="button" @click="loadPhase2Dashboard">{{ t("loadPhase2Dashboard") }}</button>
           <button class="refresh-btn" type="button" @click="loadPhase2Actions">{{ t("loadPhase2Actions") }}</button>
+          <button class="refresh-btn" type="button" @click="loadPhase3Dashboard">{{ t("loadPhase3Dashboard") }}</button>
+          <button class="refresh-btn" type="button" @click="loadPhase3Actions">{{ t("loadPhase3Actions") }}</button>
         </div>
         <div class="ops-grid">
           <label>
@@ -501,6 +601,33 @@ onMounted(async () => {
         <div class="action-row">
           <button class="refresh-btn" type="button" @click="createPhase2Action">{{ t("createPhase2Action") }}</button>
           <button class="refresh-btn" type="button" @click="markPhase2ActionDone">{{ t("markPhase2ActionDone") }}</button>
+        </div>
+        <div class="ops-grid">
+          <label>
+            phase3ActionCode
+            <input v-model="phase3ActionCode" type="text" />
+          </label>
+          <label>
+            phase3ActionTitle
+            <input v-model="phase3ActionTitle" type="text" />
+          </label>
+          <label>
+            phase3OwnerRole
+            <input v-model="phase3OwnerRole" type="text" />
+          </label>
+          <label>
+            phase3ActionStatus
+            <select v-model="phase3ActionStatus">
+              <option value="TODO">TODO</option>
+              <option value="DOING">DOING</option>
+              <option value="DONE">DONE</option>
+              <option value="BLOCKED">BLOCKED</option>
+            </select>
+          </label>
+        </div>
+        <div class="action-row">
+          <button class="refresh-btn" type="button" @click="createPhase3Action">{{ t("createPhase3Action") }}</button>
+          <button class="refresh-btn" type="button" @click="markPhase3ActionDone">{{ t("markPhase3ActionDone") }}</button>
         </div>
         <p v-if="operationMessage" class="state">{{ t("message") }}: {{ operationMessage }}</p>
 

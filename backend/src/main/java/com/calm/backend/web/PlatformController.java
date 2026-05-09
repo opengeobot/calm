@@ -527,6 +527,60 @@ public class PlatformController {
         return ResponseEntity.ok(Map.of("ok", true, "actionCode", actionCode, "status", status));
     }
 
+    @GetMapping("/phase3/dashboard")
+    public Map<String, Object> getPhase3Dashboard(@RequestParam(defaultValue = "28") Integer days) {
+        return calmRepository.getPhase3Dashboard(days);
+    }
+
+    @GetMapping("/phase3/readiness")
+    public Map<String, Object> getPhase3Readiness() {
+        return calmRepository.getPhase3Readiness();
+    }
+
+    @GetMapping("/phase3/actions")
+    public List<Map<String, Object>> listPhase3Actions() {
+        return calmRepository.listPhase3Actions();
+    }
+
+    @PostMapping("/phase3/actions")
+    public ResponseEntity<Map<String, Object>> createPhase3Action(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        validateRequired(request, "actionCode", "title", "ownerRole");
+        calmRepository.createPhase3Action(request);
+        insertAudit("create_phase3_action", String.valueOf(request.get("actionCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @PostMapping("/phase3/actions/{actionCode}/status")
+    public ResponseEntity<Map<String, Object>> updatePhase3ActionStatus(
+        @PathVariable String actionCode,
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        validateRequired(request, "status");
+        String status = String.valueOf(request.get("status")).toUpperCase(Locale.ROOT);
+        if (!ACTION_STATUSES.contains(status)) {
+            throw new IllegalArgumentException("INVALID_STATUS");
+        }
+        String notes = String.valueOf(request.getOrDefault("notes", ""));
+        int updated = calmRepository.updatePhase3ActionStatus(actionCode, status, notes);
+        if (updated <= 0) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        insertAudit(
+            "update_phase3_action_status",
+            actionCode,
+            role,
+            "SUCCESS",
+            Map.of("status", status, "notes", notes)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "actionCode", actionCode, "status", status));
+    }
+
     private void validateRequired(Map<String, Object> request, String... keys) {
         for (String key : keys) {
             Object value = request.get(key);
