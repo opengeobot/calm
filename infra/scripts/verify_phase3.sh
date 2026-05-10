@@ -3,8 +3,13 @@ set -euo pipefail
 
 BASE_URL="${BACKEND_BASE_URL:-http://localhost:8080}"
 
-echo "[verify_phase3] health"
-curl -fsS "${BASE_URL}/api/v1/health" >/dev/null
+echo "[verify_phase3] wait backend health..."
+for i in {1..40}; do
+  if curl -fsS "${BASE_URL}/api/v1/health" >/dev/null; then
+    break
+  fi
+  sleep 2
+done
 
 echo "[verify_phase3] upsert ontology type"
 curl -fsS -X POST "${BASE_URL}/api/v1/ontology/types" \
@@ -34,5 +39,8 @@ curl -fsS "${BASE_URL}/api/v1/graph/neighbors/dataset:customer_profile?limit=10"
 
 echo "[verify_phase3] graph recall api"
 curl -fsS "${BASE_URL}/api/v1/graph/recall?dataset=customer_profile&packCode=data-quality-fix&packVersion=v1.0.0&toolCode=data_quality_tool&limit=10" | grep -q "dataset:customer_profile"
+
+echo "[verify_phase3] impact analysis"
+curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=2&direction=BOTH&limit=200" | grep -q "metric:customer_profile.mobile.null_rate"
 
 echo "[verify_phase3] success"

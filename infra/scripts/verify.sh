@@ -3,8 +3,13 @@ set -euo pipefail
 
 BASE_URL="${BACKEND_BASE_URL:-http://localhost:8080}"
 
-echo "[verify] health"
-curl -fsS "${BASE_URL}/api/v1/health" >/dev/null
+echo "[verify] wait backend health..."
+for i in {1..40}; do
+  if curl -fsS "${BASE_URL}/api/v1/health" >/dev/null; then
+    break
+  fi
+  sleep 2
+done
 
 echo "[verify] create high risk job"
 high_job_response=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \

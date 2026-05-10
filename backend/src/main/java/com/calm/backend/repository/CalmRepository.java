@@ -468,6 +468,37 @@ public class CalmRepository {
         );
     }
 
+    public List<Map<String, Object>> listSemanticRelationsByEntities(List<String> entityCodes, int limit) {
+        if (entityCodes == null || entityCodes.isEmpty()) {
+            return List.of();
+        }
+        int safeLimit = Math.max(1, Math.min(limit, 2000));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT from_entity_code, to_entity_code, relation_type, weight, evidence, created_at
+            FROM semantic_relations
+            WHERE from_entity_code IN (:codes) OR to_entity_code IN (:codes)
+            ORDER BY created_at DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("codes", entityCodes).addValue("limit", safeLimit)
+        );
+    }
+
+    public List<Map<String, Object>> getOntologyEntitiesByCodes(List<String> entityCodes) {
+        if (entityCodes == null || entityCodes.isEmpty()) {
+            return List.of();
+        }
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT entity_code, type_code, name, attributes, source, created_at, updated_at
+            FROM ontology_entities
+            WHERE entity_code IN (:codes)
+            """,
+            new MapSqlParameterSource().addValue("codes", entityCodes)
+        );
+    }
+
     public List<Map<String, Object>> listEvaluationRules() {
         return jdbcTemplate.queryForList(
             """

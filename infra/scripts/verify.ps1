@@ -2,7 +2,14 @@ $ErrorActionPreference = "Stop"
 $baseUrl = if ($env:BACKEND_BASE_URL) { $env:BACKEND_BASE_URL } else { "http://localhost:8080" }
 
 Write-Host "[verify] health"
-Invoke-RestMethod -Uri "$baseUrl/api/v1/health" -Method Get | Out-Null
+for ($i = 0; $i -lt 40; $i++) {
+  try {
+    Invoke-RestMethod -Uri "$baseUrl/api/v1/health" -Method Get | Out-Null
+    break
+  } catch {
+    Start-Sleep -Seconds 2
+  }
+}
 
 Write-Host "[verify] create high risk job"
 $highJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `

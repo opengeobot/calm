@@ -242,6 +242,9 @@ public class PlatformController {
         String toolEntityCode = "tool:" + toolCode;
         String datasetEntityCode = "dataset:" + dataset;
 
+        String targetColumn = String.valueOf(request.getOrDefault("targetColumn", "mobile"));
+        String metricEntityCode = "metric:" + dataset + "." + targetColumn + ".null_rate";
+
         upsertEntityInternal(
             jobEntityCode,
             "opc_job",
@@ -258,6 +261,17 @@ public class PlatformController {
         );
         upsertEntityInternal(toolEntityCode, "tool", toolCode, Map.of("toolCode", toolCode), "auto");
         upsertEntityInternal(datasetEntityCode, "dataset", dataset, Map.of("dataset", dataset), "auto");
+        if ("data_quality_tool".equalsIgnoreCase(toolCode)) {
+            upsertEntityInternal(
+                metricEntityCode,
+                "metric",
+                dataset + "." + targetColumn + ".null_rate",
+                Map.of("dataset", dataset, "column", targetColumn, "metricType", "null_rate"),
+                "auto"
+            );
+            upsertRelationInternal(datasetEntityCode, metricEntityCode, "HAS_METRIC", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+            upsertRelationInternal(jobEntityCode, metricEntityCode, "JOB_UPDATES_METRIC", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+        }
         upsertRelationInternal(jobEntityCode, packEntityCode, "JOB_USES_PACK", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
         upsertRelationInternal(jobEntityCode, toolEntityCode, "JOB_USES_TOOL", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
         upsertRelationInternal(jobEntityCode, datasetEntityCode, "JOB_TARGETS_DATASET", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
@@ -453,6 +467,112 @@ public class PlatformController {
             "packNeighbors", packNeighbors,
             "toolNeighbors", toolNeighbors,
             "suggestedMetrics", suggestedMetrics
+        );
+    }
+
+    @GetMapping("/graph/impact/{entityCode}")
+    public Map<String, Object> graphImpact(
+        @PathVariable String entityCode,
+        @RequestParam(defaultValue = "2") Integer depth,
+        @RequestParam(defaultValue = "BOTH") String direction,
+        @RequestParam(required = false) String relationTypes,
+        @RequestParam(defaultValue = "200") Integer limit
+    ) {
+        int safeDepth = depth == null ? 2 : Math.max(1, Math.min(depth, 5));
+        int safeLimit = limit == null ? 200 : Math.max(10, Math.min(limit, 2000));
+        String dir = direction == null ? "BOTH" : direction.trim().toUpperCase(Locale.ROOT);
+        Set<String> allowedDir = Set.of("IN", "OUT", "BOTH");
+        if (!allowedDir.contains(dir)) {
+            throw new IllegalArgumentException("BAD_REQUEST");
+        }
+
+        Set<String> relationTypeFilter = new java.util.HashSet<>();
+        if (relationTypes != null && !relationTypes.isBlank()) {
+            for (String item : relationTypes.split(",")) {
+                String t = item.trim();
+                if (!t.isBlank()) {
+                    relationTypeFilter.add(t);
+                }
+            }
+        }
+
+        java.util.LinkedHashSet<String> visitedNodes = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> frontier = new java.util.LinkedHashSet<>();
+        visitedNodes.add(entityCode);
+        frontier.add(entityCode);
+
+        List<Map<String, Object>> edges = new ArrayList<>();
+        java.util.HashSet<String> visitedEdges = new java.util.HashSet<>();
+
+        for (int hop = 1; hop <= safeDepth && !frontier.isEmpty(); hop++) {
+            List<String> frontierList = new ArrayList<>(frontier);
+            frontier.clear();
+            List<Map<String, Object>> relations = calmRepository.listSemanticRelationsByEntities(frontierList, safeLimit);
+            for (Map<String, Object> r : relations) {
+                String from = String.valueOf(r.get("from_entity_code"));
+                String to = String.valueOf(r.get("to_entity_code"));
+                String type = String.valueOf(r.get("relation_type"));
+                if (!relationTypeFilter.isEmpty() && !relationTypeFilter.contains(type)) {
+                    continue;
+                }
+
+                boolean connects = frontierList.contains(from) || frontierList.contains(to);
+                if (!connects) {
+                    continue;
+                }
+
+                String key = from + "|" + type + "|" + to;
+                if (!visitedEdges.add(key)) {
+                    continue;
+                }
+
+                boolean allow = "BOTH".equals(dir);
+                if (!allow && "OUT".equals(dir)) {
+                    allow = frontierList.contains(from);
+                }
+                if (!allow && "IN".equals(dir)) {
+                    allow = frontierList.contains(to);
+                }
+                if (!allow) {
+                    continue;
+                }
+
+                edges.add(Map.of("from", from, "to", to, "type", type, "weight", r.get("weight"), "createdAt", r.get("created_at")));
+                if (visitedNodes.add(from)) {
+                    frontier.add(from);
+                }
+                if (visitedNodes.add(to)) {
+                    frontier.add(to);
+                }
+            }
+        }
+
+        List<Map<String, Object>> nodeRows = calmRepository.getOntologyEntitiesByCodes(new ArrayList<>(visitedNodes));
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        java.util.HashSet<String> present = new java.util.HashSet<>();
+        for (Map<String, Object> row : nodeRows) {
+            nodes.add(
+                Map.of(
+                    "entityCode", row.get("entity_code"),
+                    "typeCode", row.get("type_code"),
+                    "name", row.get("name"),
+                    "updatedAt", row.get("updated_at")
+                )
+            );
+            present.add(String.valueOf(row.get("entity_code")));
+        }
+        for (String code : visitedNodes) {
+            if (!present.contains(code)) {
+                nodes.add(Map.of("entityCode", code, "typeCode", "unknown", "name", code, "updatedAt", ""));
+            }
+        }
+
+        return Map.of(
+            "root", entityCode,
+            "depth", safeDepth,
+            "direction", dir,
+            "nodes", nodes,
+            "edges", edges
         );
     }
 
