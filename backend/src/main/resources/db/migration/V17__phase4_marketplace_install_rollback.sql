@@ -1,0 +1,2 @@
+ALTER TABLE market_installs
+ADD COLUMN IF NOT EXISTS previous_version VARCHAR(32) NOT NULL DEFAULT '';

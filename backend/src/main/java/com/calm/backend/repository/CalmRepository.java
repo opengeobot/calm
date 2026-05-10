@@ -86,6 +86,27 @@ public class CalmRepository {
         );
     }
 
+    public String getConfigValue(String configGroup, String configKey, String env, String tenantId) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT config_value
+            FROM system_configs
+            WHERE config_group = :configGroup AND config_key = :configKey AND env = :env AND tenant_id = :tenantId
+            LIMIT 1
+            """,
+            new MapSqlParameterSource()
+                .addValue("configGroup", configGroup)
+                .addValue("configKey", configKey)
+                .addValue("env", env == null ? "dev" : env)
+                .addValue("tenantId", tenantId == null ? "default" : tenantId)
+        );
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Object value = rows.get(0).get("config_value");
+        return value == null ? null : String.valueOf(value);
+    }
+
     public List<Map<String, Object>> listPacks() {
         return jdbcTemplate.queryForList(
             "SELECT pack_code, version, status, gray_percent, rollback_version, description, created_at FROM capability_packs ORDER BY created_at DESC"
@@ -309,6 +330,185 @@ public class CalmRepository {
             new MapSqlParameterSource().addValue("toolCode", toolCode)
         );
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int updateToolEnabled(String toolCode, boolean enabled) {
+        return namedParameterJdbcTemplate.update(
+            "UPDATE tool_registry SET enabled = :enabled, updated_at = :updatedAt WHERE tool_code = :toolCode",
+            new MapSqlParameterSource()
+                .addValue("toolCode", toolCode)
+                .addValue("enabled", enabled)
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public List<Map<String, Object>> listMarketItems(
+        String kind,
+        String status,
+        String visibility,
+        String orgCode,
+        String keyword,
+        int limit
+    ) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        StringBuilder sql = new StringBuilder(
+            """
+            SELECT item_code, kind, name, description, status, visibility, org_code, current_version, created_by, created_at, updated_at
+            FROM market_items
+            WHERE 1=1
+            """
+        );
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("limit", safeLimit);
+        if (kind != null && !kind.isBlank()) {
+            sql.append("\nAND kind = :kind");
+            params.addValue("kind", kind);
+        }
+        if (status != null && !status.isBlank()) {
+            sql.append("\nAND status = :status");
+            params.addValue("status", status);
+        }
+        if (visibility != null && !visibility.isBlank()) {
+            sql.append("\nAND visibility = :visibility");
+            params.addValue("visibility", visibility);
+        }
+        if (orgCode != null && !orgCode.isBlank()) {
+            sql.append("\nAND (org_code IS NULL OR org_code = :orgCode)");
+            params.addValue("orgCode", orgCode);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            sql.append("\nAND (item_code ILIKE :kw OR name ILIKE :kw OR description ILIKE :kw)");
+            params.addValue("kw", "%" + keyword + "%");
+        }
+        sql.append("\nORDER BY created_at DESC\nLIMIT :limit");
+        return namedParameterJdbcTemplate.queryForList(sql.toString(), params);
+    }
+
+    public Map<String, Object> getMarketItem(String itemCode) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT item_code, kind, name, description, status, visibility, org_code, current_version, created_by, created_at, updated_at
+            FROM market_items
+            WHERE item_code = :itemCode
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("itemCode", itemCode)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int upsertMarketItemCurrentVersion(String itemCode, String currentVersion) {
+        return namedParameterJdbcTemplate.update(
+            """
+            UPDATE market_items
+            SET current_version = :currentVersion,
+                updated_at = :updatedAt
+            WHERE item_code = :itemCode
+            """,
+            new MapSqlParameterSource()
+                .addValue("itemCode", itemCode)
+                .addValue("currentVersion", currentVersion)
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public int updateMarketItemStatus(String itemCode, String status) {
+        return namedParameterJdbcTemplate.update(
+            "UPDATE market_items SET status = :status, updated_at = :updatedAt WHERE item_code = :itemCode",
+            new MapSqlParameterSource()
+                .addValue("itemCode", itemCode)
+                .addValue("status", status)
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public List<Map<String, Object>> listMarketReleases(String itemCode, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, item_code, version, manifest, artifacts, hash, signature, status, created_by, created_at
+            FROM market_releases
+            WHERE item_code = :itemCode
+            ORDER BY created_at DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("itemCode", itemCode).addValue("limit", safeLimit)
+        );
+    }
+
+    public int upsertMarketRelease(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO market_releases (item_code, version, manifest, artifacts, hash, signature, status, created_by)
+            VALUES (:itemCode, :version, CAST(:manifest AS jsonb), CAST(:artifacts AS jsonb), :hash, :signature, :status, :createdBy)
+            ON CONFLICT (item_code, version)
+            DO UPDATE SET manifest = EXCLUDED.manifest,
+                artifacts = EXCLUDED.artifacts,
+                hash = EXCLUDED.hash,
+                signature = EXCLUDED.signature,
+                status = EXCLUDED.status
+            """,
+            new MapSqlParameterSource()
+                .addValue("itemCode", request.get("itemCode"))
+                .addValue("version", request.get("version"))
+                .addValue("manifest", request.getOrDefault("manifest", "{}"))
+                .addValue("artifacts", request.getOrDefault("artifacts", "{}"))
+                .addValue("hash", request.getOrDefault("hash", ""))
+                .addValue("signature", request.getOrDefault("signature", ""))
+                .addValue("status", request.getOrDefault("status", "PUBLISHED"))
+                .addValue("createdBy", request.getOrDefault("createdBy", "system"))
+        );
+    }
+
+    public Map<String, Object> getMarketInstall(String itemCode, String orgCode) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, item_code, org_code, installed_version, previous_version, status, installed_by, installed_at, updated_at
+            FROM market_installs
+            WHERE item_code = :itemCode AND org_code = :orgCode
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("itemCode", itemCode).addValue("orgCode", orgCode)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public int upsertMarketInstall(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO market_installs (item_code, org_code, installed_version, previous_version, status, installed_by, installed_at, updated_at)
+            VALUES (:itemCode, :orgCode, :installedVersion, :previousVersion, :status, :installedBy, :installedAt, :updatedAt)
+            ON CONFLICT (item_code, org_code)
+            DO UPDATE SET installed_version = EXCLUDED.installed_version,
+                previous_version = EXCLUDED.previous_version,
+                status = EXCLUDED.status,
+                installed_by = EXCLUDED.installed_by,
+                installed_at = EXCLUDED.installed_at,
+                updated_at = EXCLUDED.updated_at
+            """,
+            new MapSqlParameterSource()
+                .addValue("itemCode", request.get("itemCode"))
+                .addValue("orgCode", request.get("orgCode"))
+                .addValue("installedVersion", request.get("installedVersion"))
+                .addValue("previousVersion", request.getOrDefault("previousVersion", ""))
+                .addValue("status", request.getOrDefault("status", "INSTALLED"))
+                .addValue("installedBy", request.getOrDefault("installedBy", "system"))
+                .addValue("installedAt", nowTs())
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public List<Map<String, Object>> listMarketInstalls(String orgCode, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, item_code, org_code, installed_version, previous_version, status, installed_by, installed_at, updated_at
+            FROM market_installs
+            WHERE org_code = :orgCode
+            ORDER BY updated_at DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("orgCode", orgCode).addValue("limit", safeLimit)
+        );
     }
 
     public List<Map<String, Object>> searchMemory(String keyword, int limit) {

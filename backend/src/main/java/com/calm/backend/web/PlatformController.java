@@ -4,7 +4,9 @@ import com.calm.backend.repository.CalmRepository;
 import com.calm.backend.security.RoleGuard;
 import com.calm.backend.service.RuntimeClient;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -154,6 +156,29 @@ public class PlatformController {
     ) {
         roleGuard.requireRole(role, "ADMIN", "OPERATOR");
         validateRequired(request, "packCode", "packVersion", "riskLevel", "inputPayload");
+        String packCode = String.valueOf(request.get("packCode"));
+        String packVersion = String.valueOf(request.get("packVersion"));
+        String orgCode = String.valueOf(request.getOrDefault("orgCode", "default"));
+        String enforce = calmRepository.getConfigValue("phase4", "enforceMarketplacePacks", "dev", "default");
+        boolean enforceMarketplace = "true".equalsIgnoreCase(enforce);
+        if (enforceMarketplace) {
+            Map<String, Object> marketItem = calmRepository.getMarketItem("pack:" + packCode);
+            if (marketItem != null && "CAPABILITY_PACK".equalsIgnoreCase(String.valueOf(marketItem.getOrDefault("kind", "")))) {
+                Map<String, Object> installed = calmRepository.getMarketInstall("pack:" + packCode, orgCode);
+                if (installed == null
+                    || !"INSTALLED".equalsIgnoreCase(String.valueOf(installed.getOrDefault("status", "")))
+                    || !packVersion.equalsIgnoreCase(String.valueOf(installed.getOrDefault("installed_version", "")))) {
+                    insertAudit(
+                        "create_job",
+                        packCode + ":" + packVersion + "@" + orgCode,
+                        role,
+                        "DENIED",
+                        Map.of("reason", "pack_not_installed", "itemCode", "pack:" + packCode, "orgCode", orgCode)
+                    );
+                    throw new IllegalArgumentException("FORBIDDEN");
+                }
+            }
+        }
         String jobCode = "JOB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         Map<String, Object> model = new LinkedHashMap<>(request);
         model.put("jobCode", jobCode);
@@ -913,6 +938,270 @@ public class PlatformController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    @GetMapping("/market/items")
+    public List<Map<String, Object>> listMarketItems(
+        @RequestParam(required = false) String kind,
+        @RequestParam(required = false) String status,
+        @RequestParam(required = false) String visibility,
+        @RequestParam(required = false) String orgCode,
+        @RequestParam(required = false) String keyword,
+        @RequestParam(defaultValue = "50") Integer limit
+    ) {
+        return calmRepository.listMarketItems(kind, status, visibility, orgCode, keyword, limit == null ? 50 : limit);
+    }
+
+    @GetMapping("/market/items/{itemCode}")
+    public Map<String, Object> getMarketItem(@PathVariable String itemCode) {
+        Map<String, Object> item = calmRepository.getMarketItem(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        return item;
+    }
+
+    @GetMapping("/market/items/{itemCode}/releases")
+    public List<Map<String, Object>> listMarketReleases(
+        @PathVariable String itemCode,
+        @RequestParam(defaultValue = "20") Integer limit
+    ) {
+        return calmRepository.listMarketReleases(itemCode, limit == null ? 20 : limit);
+    }
+
+    @PostMapping("/market/items/{itemCode}/releases")
+    public ResponseEntity<Map<String, Object>> publishMarketRelease(
+        @PathVariable String itemCode,
+        @RequestBody(required = false) Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN");
+        Map<String, Object> item = calmRepository.getMarketItem(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        Map<String, Object> input = request == null ? Map.of() : request;
+        String baseVersion = String.valueOf(item.getOrDefault("current_version", ""));
+        String version = String.valueOf(input.getOrDefault("version", nextVersion(baseVersion)));
+        Object manifest = input.getOrDefault("manifest", Map.of());
+        Object artifacts = input.getOrDefault("artifacts", Map.of());
+        String manifestJson = manifest instanceof String ? String.valueOf(manifest) : toJson(manifest);
+        String artifactsJson = artifacts instanceof String ? String.valueOf(artifacts) : toJson(artifacts);
+        String status = String.valueOf(input.getOrDefault("status", "PUBLISHED")).toUpperCase(Locale.ROOT);
+        String hash = String.valueOf(input.getOrDefault("hash", ""));
+        String signature = String.valueOf(input.getOrDefault("signature", ""));
+        calmRepository.upsertMarketRelease(
+            Map.of(
+                "itemCode", itemCode,
+                "version", version,
+                "manifest", manifestJson,
+                "artifacts", artifactsJson,
+                "hash", hash,
+                "signature", signature,
+                "status", status,
+                "createdBy", role
+            )
+        );
+        if ("PUBLISHED".equalsIgnoreCase(status)) {
+            calmRepository.upsertMarketItemCurrentVersion(itemCode, version);
+        }
+        insertAudit(
+            "publish_market_release",
+            itemCode + ":" + version,
+            role,
+            "SUCCESS",
+            Map.of("status", status)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "itemCode", itemCode, "version", version, "status", status));
+    }
+
+    @PostMapping("/market/install")
+    public ResponseEntity<Map<String, Object>> installMarketItem(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "itemCode", "orgCode");
+        String itemCode = String.valueOf(request.get("itemCode"));
+        String orgCode = String.valueOf(request.get("orgCode"));
+        Map<String, Object> item = calmRepository.getMarketItem(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        String kind = String.valueOf(item.getOrDefault("kind", ""));
+        Map<String, Object> existing = calmRepository.getMarketInstall(itemCode, orgCode);
+        String version = String.valueOf(request.getOrDefault("version", item.getOrDefault("current_version", "")));
+        if (!StringUtils.hasText(version)) {
+            version = "v1.0.0";
+        }
+        String previousVersion = existing == null ? "" : String.valueOf(existing.getOrDefault("installed_version", ""));
+        if (previousVersion.equalsIgnoreCase(version)) {
+            previousVersion = existing == null ? "" : String.valueOf(existing.getOrDefault("previous_version", ""));
+        }
+        if ("CAPABILITY_PACK".equalsIgnoreCase(kind)) {
+            List<Map<String, Object>> releases = calmRepository.listMarketReleases(itemCode, 1);
+            if (!releases.isEmpty()) {
+                Map<String, Object> rel = releases.get(0);
+                List<String> requiredTools = extractRequiredTools(rel.get("manifest"));
+                if (!requiredTools.isEmpty()) {
+                    for (String toolCode : requiredTools) {
+                        Map<String, Object> tool = calmRepository.getTool(toolCode);
+                        if (tool == null || !Boolean.TRUE.equals(tool.get("enabled"))) {
+                            String actionCode = marketplaceActionCode("INSTALL_FAIL", itemCode, orgCode);
+                            String title = "Marketplace install failed: " + itemCode + "@" + orgCode;
+                            calmRepository.createPhase3ActionIfAbsent(
+                                Map.of(
+                                    "actionCode", actionCode,
+                                    "title", title,
+                                    "actionType", "Phase4 Marketplace",
+                                    "priority", "P1",
+                                    "ownerRole", "PLATFORM_ENGINEER",
+                                    "status", "TODO",
+                                    "acceptanceCriteria", "Enable required tool(s) and retry install",
+                                    "notes", "missingOrDisabledTool=" + toolCode + ", targetVersion=" + version
+                                )
+                            );
+                            insertAudit(
+                                "install_market_item",
+                                itemCode + "@" + orgCode,
+                                role,
+                                "DENIED",
+                                Map.of("reason", "dependency_missing", "toolCode", toolCode, "itemCode", itemCode, "orgCode", orgCode)
+                            );
+                            throw new IllegalArgumentException("FORBIDDEN");
+                        }
+                    }
+                }
+            }
+        }
+        calmRepository.upsertMarketInstall(
+            Map.of(
+                "itemCode", itemCode,
+                "orgCode", orgCode,
+                "installedVersion", version,
+                "previousVersion", previousVersion == null ? "" : previousVersion,
+                "status", "INSTALLED",
+                "installedBy", role
+            )
+        );
+        if ("TOOL".equalsIgnoreCase(kind)) {
+            String toolCode = itemCode.startsWith("tool:") ? itemCode.substring("tool:".length()) : itemCode;
+            calmRepository.updateToolEnabled(toolCode, true);
+            calmRepository.updateMarketItemStatus(itemCode, "ACTIVE");
+        }
+        insertAudit(
+            "install_market_item",
+            itemCode + "@" + orgCode,
+            role,
+            "SUCCESS",
+            Map.of("version", version, "kind", kind)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "itemCode", itemCode, "orgCode", orgCode, "version", version));
+    }
+
+    @PostMapping("/market/uninstall")
+    public ResponseEntity<Map<String, Object>> uninstallMarketItem(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "itemCode", "orgCode");
+        String itemCode = String.valueOf(request.get("itemCode"));
+        String orgCode = String.valueOf(request.get("orgCode"));
+        Map<String, Object> item = calmRepository.getMarketItem(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        String kind = String.valueOf(item.getOrDefault("kind", ""));
+        Map<String, Object> existing = calmRepository.getMarketInstall(itemCode, orgCode);
+        String existingVersion = existing == null ? "" : String.valueOf(existing.getOrDefault("installed_version", ""));
+        String version = StringUtils.hasText(existingVersion)
+            ? existingVersion
+            : String.valueOf(request.getOrDefault("version", item.getOrDefault("current_version", "v1.0.0")));
+        String previousVersion = existing == null ? "" : String.valueOf(existing.getOrDefault("installed_version", ""));
+        calmRepository.upsertMarketInstall(
+            Map.of(
+                "itemCode", itemCode,
+                "orgCode", orgCode,
+                "installedVersion", version,
+                "previousVersion", previousVersion == null ? "" : previousVersion,
+                "status", "UNINSTALLED",
+                "installedBy", role
+            )
+        );
+        if ("TOOL".equalsIgnoreCase(kind)) {
+            String toolCode = itemCode.startsWith("tool:") ? itemCode.substring("tool:".length()) : itemCode;
+            calmRepository.updateToolEnabled(toolCode, false);
+            calmRepository.updateMarketItemStatus(itemCode, "DISABLED");
+        }
+        insertAudit(
+            "uninstall_market_item",
+            itemCode + "@" + orgCode,
+            role,
+            "SUCCESS",
+            Map.of("version", version, "kind", kind)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "itemCode", itemCode, "orgCode", orgCode, "version", version));
+    }
+
+    @PostMapping("/market/rollback")
+    public ResponseEntity<Map<String, Object>> rollbackMarketInstall(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "itemCode", "orgCode");
+        String itemCode = String.valueOf(request.get("itemCode"));
+        String orgCode = String.valueOf(request.get("orgCode"));
+        Map<String, Object> item = calmRepository.getMarketItem(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        Map<String, Object> existing = calmRepository.getMarketInstall(itemCode, orgCode);
+        if (existing == null) {
+            throw new IllegalArgumentException("NOT_FOUND");
+        }
+        String kind = String.valueOf(item.getOrDefault("kind", ""));
+        String explicitRollback = String.valueOf(request.getOrDefault("rollbackVersion", ""));
+        String previousVersion = String.valueOf(existing.getOrDefault("previous_version", ""));
+        String currentVersion = String.valueOf(existing.getOrDefault("installed_version", ""));
+        String rollbackVersion = StringUtils.hasText(explicitRollback)
+            ? explicitRollback
+            : (StringUtils.hasText(previousVersion) ? previousVersion : currentVersion);
+        if (!StringUtils.hasText(rollbackVersion)) {
+            throw new IllegalArgumentException("INVALID_STATUS");
+        }
+        calmRepository.upsertMarketInstall(
+            Map.of(
+                "itemCode", itemCode,
+                "orgCode", orgCode,
+                "installedVersion", rollbackVersion,
+                "previousVersion", currentVersion == null ? "" : currentVersion,
+                "status", "INSTALLED",
+                "installedBy", role
+            )
+        );
+        if ("TOOL".equalsIgnoreCase(kind)) {
+            String toolCode = itemCode.startsWith("tool:") ? itemCode.substring("tool:".length()) : itemCode;
+            calmRepository.updateToolEnabled(toolCode, true);
+            calmRepository.updateMarketItemStatus(itemCode, "ACTIVE");
+        }
+        insertAudit(
+            "rollback_market_install",
+            itemCode + "@" + orgCode,
+            role,
+            "SUCCESS",
+            Map.of("from", currentVersion, "to", rollbackVersion, "kind", kind)
+        );
+        return ResponseEntity.ok(Map.of("ok", true, "itemCode", itemCode, "orgCode", orgCode, "from", currentVersion, "to", rollbackVersion));
+    }
+
+    @GetMapping("/market/installs")
+    public List<Map<String, Object>> listMarketInstalls(
+        @RequestParam String orgCode,
+        @RequestParam(defaultValue = "50") Integer limit
+    ) {
+        return calmRepository.listMarketInstalls(orgCode, limit == null ? 50 : limit);
+    }
+
     @GetMapping("/memory/search")
     public List<Map<String, Object>> searchMemory(
         @RequestParam String keyword,
@@ -1252,6 +1541,60 @@ public class PlatformController {
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException("invalid audit payload");
         }
+    }
+
+    private Map<String, Object> jsonObjectToMap(Object value) {
+        if (value == null) {
+            return Map.of();
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() == null) {
+                    continue;
+                }
+                result.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return result;
+        }
+        String raw = String.valueOf(value);
+        if (!StringUtils.hasText(raw)) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(raw, new TypeReference<Map<String, Object>>() {});
+        } catch (Exception ex) {
+            return Map.of();
+        }
+    }
+
+    private List<String> extractRequiredTools(Object manifestValue) {
+        Map<String, Object> manifest = jsonObjectToMap(manifestValue);
+        if (manifest.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Object> deps = jsonObjectToMap(manifest.get("dependencies"));
+        Object tools = deps.get("tools");
+        if (tools instanceof List<?> list) {
+            List<String> result = new ArrayList<>();
+            for (Object item : list) {
+                if (item == null) {
+                    continue;
+                }
+                String toolCode = String.valueOf(item).trim();
+                if (StringUtils.hasText(toolCode)) {
+                    result.add(toolCode);
+                }
+            }
+            return result;
+        }
+        return List.of();
+    }
+
+    private String marketplaceActionCode(String prefix, String itemCode, String orgCode) {
+        String seed = prefix + "|" + itemCode + "|" + orgCode;
+        String shortId = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
+        return ("P4-MKT-" + shortId.substring(0, 10).toUpperCase(Locale.ROOT));
     }
 
     private void upsertEntityInternal(

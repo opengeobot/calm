@@ -23,6 +23,14 @@ mvn spring-boot:run
 - `GET /api/v1/opc/jobs/{jobCode}/evaluation`
 - `GET /api/v1/opc/jobs/{jobCode}/replays`
 - `GET/POST /api/v1/tools`
+- `GET /api/v1/market/items`
+- `GET /api/v1/market/items/{itemCode}`
+- `GET /api/v1/market/items/{itemCode}/releases`
+- `POST /api/v1/market/items/{itemCode}/releases`
+- `POST /api/v1/market/install`
+- `POST /api/v1/market/uninstall`
+- `POST /api/v1/market/rollback`
+- `GET /api/v1/market/installs`
 - `GET /api/v1/memory/search`
 - `POST /api/v1/memory`
 - `GET/POST /api/v1/evaluation/rules`
