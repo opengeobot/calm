@@ -56,4 +56,7 @@ curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${sql_lineage_job_code}/run" \
 
 curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=3&direction=IN&relationTypes=DEPENDS_ON&limit=500" | grep -q "dataset:customer_orders"
 
+echo "[verify_phase3] autonomy action created"
+curl -fsS "${BASE_URL}/api/v1/phase3/actions" | grep -q "AUTO-P3-LINEAGE"
+
 echo "[verify_phase3] success"

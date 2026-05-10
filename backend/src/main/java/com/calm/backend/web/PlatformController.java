@@ -323,6 +323,25 @@ public class PlatformController {
         List<Map<String, Object>> packNeighbors = calmRepository.listNeighbors(packEntityCode, 30);
         List<Map<String, Object>> toolNeighbors = calmRepository.listNeighbors(toolEntityCode, 30);
 
+        int autonomyCreated = 0;
+        if ("sql_tool".equalsIgnoreCase(toolCode) && lineageTables >= 2) {
+            int inserted = calmRepository.createPhase3ActionIfAbsent(
+                Map.of(
+                    "actionCode", "AUTO-P3-LINEAGE-" + jobCode,
+                    "title", "校验SQL血缘与影响分析：" + dataset,
+                    "actionType", "自治-血缘",
+                    "priority", "P1",
+                    "ownerRole", "PLATFORM_ENGINEER",
+                    "status", "TODO",
+                    "acceptanceCriteria", "确认依赖关系正确，并输出影响分析结果与回放证据。",
+                    "notes", "lineageTables=" + lineageTables + ", dataset=" + dataset + ", jobCode=" + jobCode
+                )
+            );
+            if (inserted > 0) {
+                autonomyCreated += 1;
+            }
+        }
+
         calmRepository.updateOpcStatus(jobCode, "RUNNING");
         calmRepository.appendEvidence(
             Map.of(
@@ -357,7 +376,8 @@ public class PlatformController {
                         "packNeighbors", packNeighbors.size(),
                         "toolNeighbors", toolNeighbors.size(),
                         "memoryLinked", memoryLinked,
-                        "lineageTables", lineageTables
+                        "lineageTables", lineageTables,
+                        "autonomyActionsCreated", autonomyCreated
                     )
                 )
             )

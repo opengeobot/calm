@@ -926,6 +926,33 @@ public class CalmRepository {
         );
     }
 
+    public int createPhase3ActionIfAbsent(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO phase3_action_items (
+                action_code, title, action_type, priority, owner_role, due_date,
+                status, acceptance_criteria, notes, updated_at
+            )
+            VALUES (
+                :actionCode, :title, :actionType, :priority, :ownerRole, :dueDate,
+                :status, :acceptanceCriteria, :notes, :updatedAt
+            )
+            ON CONFLICT (action_code) DO NOTHING
+            """,
+            new MapSqlParameterSource()
+                .addValue("actionCode", request.get("actionCode"))
+                .addValue("title", request.get("title"))
+                .addValue("actionType", request.getOrDefault("actionType", "自治"))
+                .addValue("priority", request.getOrDefault("priority", "P2"))
+                .addValue("ownerRole", request.getOrDefault("ownerRole", "PLATFORM_ENGINEER"))
+                .addValue("dueDate", parseDate(request.get("dueDate")))
+                .addValue("status", request.getOrDefault("status", "TODO"))
+                .addValue("acceptanceCriteria", request.getOrDefault("acceptanceCriteria", ""))
+                .addValue("notes", request.getOrDefault("notes", ""))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
     public int updatePhase3ActionStatus(String actionCode, String status, String notes) {
         return namedParameterJdbcTemplate.update(
             """
