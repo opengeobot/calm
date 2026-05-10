@@ -260,6 +260,18 @@ public class PlatformController {
         runtimePayload.put("dataset", dataset);
         runtimePayload.put("action", request.getOrDefault("action", "repair"));
         runtimePayload.put("toolCode", toolCode);
+        if (request.containsKey("sql")) {
+            runtimePayload.put("sql", request.get("sql"));
+        }
+        if (request.containsKey("targetColumn")) {
+            runtimePayload.put("targetColumn", request.get("targetColumn"));
+        }
+        if (request.containsKey("limit")) {
+            runtimePayload.put("limit", request.get("limit"));
+        }
+        if (request.containsKey("rollbackTargetJobCode")) {
+            runtimePayload.put("rollbackTargetJobCode", request.get("rollbackTargetJobCode"));
+        }
         runtimePayload.put("memoryContext", memoryHits);
         Map<String, Object> runtimeResult = runtimeClient.run(runtimePayload);
 
@@ -361,7 +373,19 @@ public class PlatformController {
         payload.put("jobCode", jobCode + "-REPLAY-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
         payload.put("rule", request == null ? "null_check" : String.valueOf(request.getOrDefault("rule", "null_check")));
         payload.put("dataset", request == null ? "customer_profile" : String.valueOf(request.getOrDefault("dataset", "customer_profile")));
-        payload.put("action", "replay");
+        payload.put("action", request == null ? "replay" : String.valueOf(request.getOrDefault("action", "replay")));
+        if (request != null && request.containsKey("toolCode")) {
+            payload.put("toolCode", request.get("toolCode"));
+        }
+        if (request != null && request.containsKey("sql")) {
+            payload.put("sql", request.get("sql"));
+        }
+        if (request != null && request.containsKey("targetColumn")) {
+            payload.put("targetColumn", request.get("targetColumn"));
+        }
+        if (request != null && request.containsKey("limit")) {
+            payload.put("limit", request.get("limit"));
+        }
         Map<String, Object> replayResult = runtimeClient.run(payload);
         calmRepository.createReplayRun(
             Map.of(
@@ -668,4 +692,3 @@ public class PlatformController {
         }
     }
 }
-

@@ -27,9 +27,16 @@ const selectedJobCode = ref("");
 const selectedRole = ref("OPERATOR");
 const createRiskLevel = ref("LOW");
 const jobInput = ref('{"alert":"null_columns"}');
+const createPackCode = ref("data-quality-fix");
+const createPackVersion = ref("v1.0.0");
 const runDataset = ref("customer_profile");
 const runRule = ref("null_check");
 const runAction = ref("repair");
+const runToolCode = ref("data_quality_tool");
+const runSql = ref('SELECT customer_id, name, mobile, age FROM customer_profile');
+const runLimit = ref(50);
+const runTargetColumn = ref("mobile");
+const runRollbackTargetJobCode = ref("");
 const dashboardDays = ref(14);
 const phase3DashboardDays = ref(28);
 const phase2ActionCode = ref("");
@@ -212,8 +219,8 @@ const createJob = async () => {
         "X-Role": selectedRole.value,
       },
       body: JSON.stringify({
-        packCode: "data-quality-fix",
-        packVersion: "v1.0.0",
+        packCode: createPackCode.value,
+        packVersion: createPackVersion.value,
         riskLevel: createRiskLevel.value,
         inputPayload: jobInput.value,
       }),
@@ -267,7 +274,11 @@ const runJob = async () => {
         rule: runRule.value,
         dataset: runDataset.value,
         action: runAction.value,
-        toolCode: "data_quality_tool",
+        toolCode: runToolCode.value,
+        sql: runSql.value,
+        limit: runLimit.value,
+        targetColumn: runTargetColumn.value,
+        rollbackTargetJobCode: runRollbackTargetJobCode.value,
         memoryKeyword: runDataset.value,
       }),
     });
@@ -524,6 +535,18 @@ onMounted(async () => {
             <input v-model="selectedJobCode" type="text" />
           </label>
           <label>
+            packCode
+            <select v-model="createPackCode">
+              <option value="data-quality-fix">data-quality-fix</option>
+              <option value="sql-governance">sql-governance</option>
+              <option value="metadata-ingest">metadata-ingest</option>
+            </select>
+          </label>
+          <label>
+            packVersion
+            <input v-model="createPackVersion" type="text" />
+          </label>
+          <label>
             {{ t("role") }}
             <select v-model="selectedRole">
               <option value="OPERATOR">OPERATOR</option>
@@ -539,6 +562,14 @@ onMounted(async () => {
             </select>
           </label>
           <label>
+            toolCode
+            <select v-model="runToolCode">
+              <option value="data_quality_tool">data_quality_tool</option>
+              <option value="sql_tool">sql_tool</option>
+              <option value="metadata_tool">metadata_tool</option>
+            </select>
+          </label>
+          <label>
             dataset
             <input v-model="runDataset" type="text" />
           </label>
@@ -549,6 +580,22 @@ onMounted(async () => {
           <label>
             action
             <input v-model="runAction" type="text" />
+          </label>
+          <label>
+            targetColumn
+            <input v-model="runTargetColumn" type="text" />
+          </label>
+          <label>
+            sql
+            <input v-model="runSql" type="text" />
+          </label>
+          <label>
+            limit
+            <input v-model="runLimit" type="number" min="1" max="500" />
+          </label>
+          <label>
+            rollbackTargetJobCode
+            <input v-model="runRollbackTargetJobCode" type="text" />
           </label>
           <label>
             phase2Days
@@ -860,4 +907,3 @@ select {
   }
 }
 </style>
-

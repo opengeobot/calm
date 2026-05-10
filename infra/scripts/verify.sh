@@ -19,7 +19,7 @@ if [[ "${high_job_status}" != "PENDING_APPROVAL" ]]; then
 fi
 
 echo "[verify] run high risk before approval should fail"
-if curl -sS -X POST "${BASE_URL}/api/v1/opc/jobs/${high_job_code}/run" \
+if curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${high_job_code}/run" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
   -d '{"rule":"null_check","dataset":"customer_profile","action":"repair","toolCode":"data_quality_tool"}' >/dev/null; then
@@ -60,5 +60,93 @@ fi
 echo "[verify] check evaluation"
 curl -fsS "${BASE_URL}/api/v1/opc/jobs/${job_code}/evaluation" | grep -q "success_rate"
 
-echo "[verify] success"
+echo "[verify] rollback data quality fix for job ${job_code}"
+rollback_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"rollback_quality_fix\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 
+if [[ -z "${rollback_job_code}" ]]; then
+  echo "[verify] failed to parse rollback jobCode"
+  exit 1
+fi
+
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${rollback_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d "{\"rule\":\"null_check\",\"dataset\":\"customer_profile\",\"action\":\"rollback\",\"toolCode\":\"data_quality_tool\",\"targetColumn\":\"mobile\",\"rollbackTargetJobCode\":\"${job_code}\"}" >/dev/null
+
+curl -fsS "${BASE_URL}/api/v1/opc/jobs/${rollback_job_code}/evaluation" | grep -q "success_rate"
+
+echo "[verify] create sql governance job"
+sql_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"count_customers\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+
+if [[ -z "${sql_job_code}" ]]; then
+  echo "[verify] failed to parse sql jobCode"
+  exit 1
+fi
+
+echo "[verify] run sql governance job ${sql_job_code}"
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${sql_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_profile","rule":"sql_select","action":"query","toolCode":"sql_tool","sql":"SELECT COUNT(*) AS cnt FROM customer_profile","limit":50}' >/dev/null
+
+echo "[verify] check sql evaluation"
+curl -fsS "${BASE_URL}/api/v1/opc/jobs/${sql_job_code}/evaluation" | grep -q "success_rate"
+
+echo "[verify] sql tool should deny mutating sql"
+sql_bad_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"bad_sql\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+
+sql_bad_result=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${sql_bad_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_profile","rule":"sql_update","action":"query","toolCode":"sql_tool","sql":"UPDATE customer_profile SET age=99","limit":50}')
+sql_bad_status=$(echo "${sql_bad_result}" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+if [[ "${sql_bad_status}" != "FAILED" ]]; then
+  echo "[verify] sql mutating should be denied and fail"
+  exit 1
+fi
+
+echo "[verify] create metadata ingest job"
+meta_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"describe_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+
+if [[ -z "${meta_job_code}" ]]; then
+  echo "[verify] failed to parse metadata jobCode"
+  exit 1
+fi
+
+echo "[verify] run metadata ingest job ${meta_job_code}"
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${meta_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_profile","rule":"describe","action":"describe","toolCode":"metadata_tool"}' >/dev/null
+
+echo "[verify] check metadata evaluation"
+curl -fsS "${BASE_URL}/api/v1/opc/jobs/${meta_job_code}/evaluation" | grep -q "success_rate"
+
+echo "[verify] metadata tool should fail on missing table"
+meta_bad_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"missing_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+meta_bad_result=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${meta_bad_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"table_not_exists","rule":"describe","action":"describe","toolCode":"metadata_tool"}')
+meta_bad_status=$(echo "${meta_bad_result}" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
+if [[ "${meta_bad_status}" != "FAILED" ]]; then
+  echo "[verify] metadata on missing table should fail"
+  exit 1
+fi
+
+echo "[verify] success"

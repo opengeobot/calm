@@ -1,9 +1,9 @@
+.vscode/
 .qoder/
 .DS_Store
 .idea/
 .trae/
 .m2/
-docs/
 .env
 shared/.env
 **/.venv/

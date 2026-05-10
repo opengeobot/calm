@@ -30,5 +30,16 @@ curl -fsS -X POST "${BASE_URL}/api/v1/packs" \
   -d '{"packCode":"data-quality-fix","version":"v1.0.1","status":"draft","grayPercent":0,"description":"seed by init script"}' >/dev/null || \
   echo "[init] capability pack may already exist, skip."
 
-echo "[init] done"
+curl -fsS -X POST "${BASE_URL}/api/v1/packs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: ADMIN" \
+  -d '{"packCode":"sql-governance","version":"v1.0.1","status":"draft","grayPercent":0,"description":"seed by init script"}' >/dev/null || \
+  echo "[init] capability pack may already exist, skip."
 
+curl -fsS -X POST "${BASE_URL}/api/v1/packs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: ADMIN" \
+  -d '{"packCode":"metadata-ingest","version":"v1.0.1","status":"draft","grayPercent":0,"description":"seed by init script"}' >/dev/null || \
+  echo "[init] capability pack may already exist, skip."
+
+echo "[init] done"

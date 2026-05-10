@@ -36,5 +36,24 @@ try {
   Write-Host "[init] capability pack may already exist, skip."
 }
 
-Write-Host "[init] done"
+try {
+  Invoke-RestMethod -Uri "$baseUrl/api/v1/packs" `
+    -Method Post `
+    -Headers @{ "X-Role" = "ADMIN" } `
+    -ContentType "application/json" `
+    -Body '{"packCode":"sql-governance","version":"v1.0.1","status":"draft","grayPercent":0,"description":"seed by init script"}' | Out-Null
+} catch {
+  Write-Host "[init] capability pack may already exist, skip."
+}
 
+try {
+  Invoke-RestMethod -Uri "$baseUrl/api/v1/packs" `
+    -Method Post `
+    -Headers @{ "X-Role" = "ADMIN" } `
+    -ContentType "application/json" `
+    -Body '{"packCode":"metadata-ingest","version":"v1.0.1","status":"draft","grayPercent":0,"description":"seed by init script"}' | Out-Null
+} catch {
+  Write-Host "[init] capability pack may already exist, skip."
+}
+
+Write-Host "[init] done"

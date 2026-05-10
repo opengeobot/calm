@@ -66,5 +66,119 @@ if ($evaluation.Count -lt 1) {
   throw "Evaluation is empty."
 }
 
-Write-Host "[verify] success"
+Write-Host "[verify] rollback data quality fix"
+$rollbackJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"rollback_quality_fix\"}"}'
 
+if (-not $rollbackJob.jobCode) {
+  throw "Failed to create rollback job."
+}
+$rollbackJobCode = $rollbackJob.jobCode
+Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$rollbackJobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body (@{
+    rule = "null_check"
+    dataset = "customer_profile"
+    action = "rollback"
+    toolCode = "data_quality_tool"
+    targetColumn = "mobile"
+    rollbackTargetJobCode = $jobCode
+  } | ConvertTo-Json) | Out-Null
+
+$rollbackEvaluation = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$rollbackJobCode/evaluation" -Method Get
+if ($rollbackEvaluation.Count -lt 1) {
+  throw "Rollback evaluation is empty."
+}
+
+Write-Host "[verify] create sql governance job"
+$sqlJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"count_customers\"}"}'
+
+if (-not $sqlJob.jobCode) {
+  throw "Failed to create SQL governance job."
+}
+$sqlJobCode = $sqlJob.jobCode
+Write-Host "[verify] run sql governance job $sqlJobCode"
+Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$sqlJobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"dataset":"customer_profile","rule":"sql_select","action":"query","toolCode":"sql_tool","sql":"SELECT COUNT(*) AS cnt FROM customer_profile","limit":50}' | Out-Null
+
+$sqlEvaluation = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$sqlJobCode/evaluation" -Method Get
+if ($sqlEvaluation.Count -lt 1) {
+  throw "SQL evaluation is empty."
+}
+
+Write-Host "[verify] sql tool should deny mutating sql"
+$sqlBadJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"bad_sql\"}"}'
+
+if (-not $sqlBadJob.jobCode) {
+  throw "Failed to create SQL bad job."
+}
+$sqlBadJobCode = $sqlBadJob.jobCode
+$sqlBadResult = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$sqlBadJobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"dataset":"customer_profile","rule":"sql_update","action":"query","toolCode":"sql_tool","sql":"UPDATE customer_profile SET age=99","limit":50}'
+if ($sqlBadResult.status -ne "FAILED") {
+  throw "SQL mutating statement should be denied and fail."
+}
+
+Write-Host "[verify] create metadata ingest job"
+$metaJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"describe_table\"}"}'
+
+if (-not $metaJob.jobCode) {
+  throw "Failed to create metadata ingest job."
+}
+$metaJobCode = $metaJob.jobCode
+Write-Host "[verify] run metadata ingest job $metaJobCode"
+Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$metaJobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"dataset":"customer_profile","rule":"describe","action":"describe","toolCode":"metadata_tool"}' | Out-Null
+
+$metaEvaluation = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$metaJobCode/evaluation" -Method Get
+if ($metaEvaluation.Count -lt 1) {
+  throw "Metadata evaluation is empty."
+}
+
+Write-Host "[verify] metadata tool should fail on missing table"
+$metaBadJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"missing_table\"}"}'
+
+if (-not $metaBadJob.jobCode) {
+  throw "Failed to create metadata bad job."
+}
+$metaBadJobCode = $metaBadJob.jobCode
+$metaBadResult = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$metaBadJobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"dataset":"table_not_exists","rule":"describe","action":"describe","toolCode":"metadata_tool"}'
+if ($metaBadResult.status -ne "FAILED") {
+  throw "Metadata missing table should fail."
+}
+
+Write-Host "[verify] success"

@@ -89,6 +89,16 @@ services:
     container_name: calm-ai-runtime
     restart: unless-stopped
     profiles: ["app", "full"]
+    environment:
+      CALM_DB_HOST: postgres
+      CALM_DB_PORT: 5432
+      CALM_DB_NAME: ${POSTGRES_DB:-calm}
+      CALM_DB_USER: ${POSTGRES_USER:-calm}
+      CALM_DB_PASSWORD: ${POSTGRES_PASSWORD:-calm}
+      CALM_DB_SCHEMA: calm_app
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "${AI_RUNTIME_PORT:-8000}:8000"
     healthcheck:
@@ -144,4 +154,3 @@ volumes:
   calm_postgres_data:
   calm_minio_data:
   calm_airflow_logs:
-
