@@ -28,6 +28,10 @@ mvn spring-boot:run
 - `GET/POST /api/v1/evaluation/rules`
 - `GET /api/v1/distillation/suggestions`
 - `POST /api/v1/distillation/suggestions/{suggestionId}/adopt`
+- `GET/POST /api/v1/ontology/types`
+- `GET/POST /api/v1/ontology/entities`
+- `GET/POST /api/v1/graph/relations`
+- `GET /api/v1/graph/neighbors/{entityCode}`
 - `GET /api/v1/audit`
 - `GET /api/v1/phase2/dashboard`
 - `GET /api/v1/stages/readiness`

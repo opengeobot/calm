@@ -322,6 +322,151 @@ public class CalmRepository {
         );
     }
 
+    public List<Map<String, Object>> listOntologyTypes() {
+        return jdbcTemplate.queryForList(
+            """
+            SELECT type_code, display_name, description, status, created_at
+            FROM ontology_types
+            ORDER BY created_at DESC
+            """
+        );
+    }
+
+    public int upsertOntologyType(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO ontology_types (type_code, display_name, description, status)
+            VALUES (:typeCode, :displayName, :description, :status)
+            ON CONFLICT (type_code)
+            DO UPDATE SET display_name = EXCLUDED.display_name,
+                description = EXCLUDED.description,
+                status = EXCLUDED.status
+            """,
+            new MapSqlParameterSource()
+                .addValue("typeCode", request.get("typeCode"))
+                .addValue("displayName", request.get("displayName"))
+                .addValue("description", request.getOrDefault("description", ""))
+                .addValue("status", request.getOrDefault("status", "ACTIVE"))
+        );
+    }
+
+    public List<Map<String, Object>> listOntologyEntities(String typeCode) {
+        if (typeCode == null || typeCode.isBlank()) {
+            return jdbcTemplate.queryForList(
+                """
+                SELECT entity_code, type_code, name, attributes, source, created_at, updated_at
+                FROM ontology_entities
+                ORDER BY updated_at DESC
+                LIMIT 200
+                """
+            );
+        }
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT entity_code, type_code, name, attributes, source, created_at, updated_at
+            FROM ontology_entities
+            WHERE type_code = :typeCode
+            ORDER BY updated_at DESC
+            LIMIT 200
+            """,
+            new MapSqlParameterSource().addValue("typeCode", typeCode)
+        );
+    }
+
+    public int upsertOntologyEntity(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO ontology_entities (entity_code, type_code, name, attributes, source, updated_at)
+            VALUES (:entityCode, :typeCode, :name, CAST(:attributesJson AS jsonb), :source, :updatedAt)
+            ON CONFLICT (entity_code)
+            DO UPDATE SET type_code = EXCLUDED.type_code,
+                name = EXCLUDED.name,
+                attributes = EXCLUDED.attributes,
+                source = EXCLUDED.source,
+                updated_at = EXCLUDED.updated_at
+            """,
+            new MapSqlParameterSource()
+                .addValue("entityCode", request.get("entityCode"))
+                .addValue("typeCode", request.get("typeCode"))
+                .addValue("name", request.get("name"))
+                .addValue("attributesJson", request.getOrDefault("attributesJson", "{}"))
+                .addValue("source", request.getOrDefault("source", "manual"))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
+    public List<Map<String, Object>> listSemanticRelations(String entityCode) {
+        if (entityCode == null || entityCode.isBlank()) {
+            return jdbcTemplate.queryForList(
+                """
+                SELECT from_entity_code, to_entity_code, relation_type, weight, evidence, created_at
+                FROM semantic_relations
+                ORDER BY created_at DESC
+                LIMIT 200
+                """
+            );
+        }
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT from_entity_code, to_entity_code, relation_type, weight, evidence, created_at
+            FROM semantic_relations
+            WHERE from_entity_code = :entityCode OR to_entity_code = :entityCode
+            ORDER BY created_at DESC
+            LIMIT 200
+            """,
+            new MapSqlParameterSource().addValue("entityCode", entityCode)
+        );
+    }
+
+    public int upsertSemanticRelation(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO semantic_relations (from_entity_code, to_entity_code, relation_type, weight, evidence)
+            VALUES (:fromEntityCode, :toEntityCode, :relationType, :weight, CAST(:evidenceJson AS jsonb))
+            ON CONFLICT (from_entity_code, to_entity_code, relation_type)
+            DO UPDATE SET weight = EXCLUDED.weight,
+                evidence = EXCLUDED.evidence
+            """,
+            new MapSqlParameterSource()
+                .addValue("fromEntityCode", request.get("fromEntityCode"))
+                .addValue("toEntityCode", request.get("toEntityCode"))
+                .addValue("relationType", request.get("relationType"))
+                .addValue("weight", request.getOrDefault("weight", 1.0))
+                .addValue("evidenceJson", request.getOrDefault("evidenceJson", "{}"))
+        );
+    }
+
+    public List<Map<String, Object>> listNeighbors(String entityCode, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT
+                'OUT' AS direction,
+                r.relation_type,
+                r.weight,
+                r.to_entity_code AS neighbor_entity_code,
+                e.type_code AS neighbor_type_code,
+                e.name AS neighbor_name
+            FROM semantic_relations r
+            JOIN ontology_entities e ON e.entity_code = r.to_entity_code
+            WHERE r.from_entity_code = :entityCode
+            UNION ALL
+            SELECT
+                'IN' AS direction,
+                r.relation_type,
+                r.weight,
+                r.from_entity_code AS neighbor_entity_code,
+                e.type_code AS neighbor_type_code,
+                e.name AS neighbor_name
+            FROM semantic_relations r
+            JOIN ontology_entities e ON e.entity_code = r.from_entity_code
+            WHERE r.to_entity_code = :entityCode
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("entityCode", entityCode).addValue("limit", safeLimit)
+        );
+    }
+
     public List<Map<String, Object>> listEvaluationRules() {
         return jdbcTemplate.queryForList(
             """
@@ -773,12 +918,26 @@ public class CalmRepository {
         boolean auditReady = toDouble(dashboard.get("traceabilityRate")) >= 100;
         boolean rollbackReady = toDouble(dashboard.get("avgRollbackRecoveryMinutes")) <= 30;
 
+        Map<String, Object> ontologyMetric = jdbcTemplate.queryForMap(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM ontology_types) AS type_count,
+                (SELECT COUNT(*) FROM ontology_entities) AS entity_count,
+                (SELECT COUNT(*) FROM semantic_relations) AS relation_count
+            """
+        );
+        boolean ontologyTypesReady = toLong(ontologyMetric.get("type_count")) >= 5;
+        boolean ontologyEntitiesReady = toLong(ontologyMetric.get("entity_count")) >= 2;
+        boolean semanticRelationsReady = toLong(ontologyMetric.get("relation_count")) >= 1;
+        boolean worldModelReady = ontologyTypesReady && ontologyEntitiesReady && semanticRelationsReady;
+
         boolean phase3Ready = enterpriseClosedLoopReady
             && crossDeptCollaborationReady
             && capabilityNetworkReady
             && governanceReady
             && auditReady
-            && rollbackReady;
+            && rollbackReady
+            && worldModelReady;
 
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("phase3Ready", phase3Ready);
@@ -791,7 +950,11 @@ public class CalmRepository {
                 "capabilityNetworkReady", capabilityNetworkReady,
                 "governanceReady", governanceReady,
                 "auditReady", auditReady,
-                "rollbackReady", rollbackReady
+                "rollbackReady", rollbackReady,
+                "worldModelReady", worldModelReady,
+                "ontologyTypesReady", ontologyTypesReady,
+                "ontologyEntitiesReady", ontologyEntitiesReady,
+                "semanticRelationsReady", semanticRelationsReady
             )
         );
         result.put("phase3Dashboard", dashboard);
@@ -972,4 +1135,3 @@ public class CalmRepository {
         return Timestamp.from(Instant.now());
     }
 }
-

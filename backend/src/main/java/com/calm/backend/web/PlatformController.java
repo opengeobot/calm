@@ -436,6 +436,71 @@ public class PlatformController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    @GetMapping("/ontology/types")
+    public List<Map<String, Object>> listOntologyTypes() {
+        return calmRepository.listOntologyTypes();
+    }
+
+    @PostMapping("/ontology/types")
+    public ResponseEntity<Map<String, Object>> upsertOntologyType(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN");
+        validateRequired(request, "typeCode", "displayName");
+        calmRepository.upsertOntologyType(request);
+        insertAudit("upsert_ontology_type", String.valueOf(request.get("typeCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/ontology/entities")
+    public List<Map<String, Object>> listOntologyEntities(@RequestParam(required = false) String typeCode) {
+        return calmRepository.listOntologyEntities(typeCode);
+    }
+
+    @PostMapping("/ontology/entities")
+    public ResponseEntity<Map<String, Object>> upsertOntologyEntity(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "entityCode", "typeCode", "name");
+        Object attributes = request.getOrDefault("attributes", Map.of());
+        Map<String, Object> model = new LinkedHashMap<>(request);
+        model.put("attributesJson", toJson(attributes));
+        calmRepository.upsertOntologyEntity(model);
+        insertAudit("upsert_ontology_entity", String.valueOf(request.get("entityCode")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/graph/relations")
+    public List<Map<String, Object>> listSemanticRelations(@RequestParam(required = false) String entityCode) {
+        return calmRepository.listSemanticRelations(entityCode);
+    }
+
+    @PostMapping("/graph/relations")
+    public ResponseEntity<Map<String, Object>> upsertSemanticRelation(
+        @RequestBody Map<String, Object> request,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "OPERATOR");
+        validateRequired(request, "fromEntityCode", "toEntityCode", "relationType");
+        Object evidence = request.getOrDefault("evidence", Map.of());
+        Map<String, Object> model = new LinkedHashMap<>(request);
+        model.put("evidenceJson", toJson(evidence));
+        calmRepository.upsertSemanticRelation(model);
+        insertAudit("upsert_semantic_relation", String.valueOf(request.get("relationType")), role, "SUCCESS", request);
+        return ResponseEntity.ok(Map.of("ok", true));
+    }
+
+    @GetMapping("/graph/neighbors/{entityCode}")
+    public List<Map<String, Object>> listNeighbors(
+        @PathVariable String entityCode,
+        @RequestParam(defaultValue = "50") Integer limit
+    ) {
+        return calmRepository.listNeighbors(entityCode, limit == null ? 50 : limit);
+    }
+
     @GetMapping("/evaluation/rules")
     public List<Map<String, Object>> listEvaluationRules() {
         return calmRepository.listEvaluationRules();
