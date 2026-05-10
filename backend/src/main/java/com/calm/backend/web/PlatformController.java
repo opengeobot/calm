@@ -427,6 +427,14 @@ public class PlatformController {
             upsertRelationInternal(actionEntityCode, datasetEntityCode, "ACTION_ADDRESSES_DATASET", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
             upsertRelationInternal(actionEntityCode, jobEntityCode, "ACTION_TRIGGERED_BY_JOB", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
             upsertRelationInternal(actionEntityCode, "job:" + remediationJobCode, "ACTION_HAS_REMEDIATION_JOB", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
+
+            Map<String, Object> remediation = autoRunLineageRemediation(remediationJobCode, datasetEntityCode);
+            boolean remediationPass = Boolean.TRUE.equals(remediation.get("pass"));
+            if (remediationPass) {
+                calmRepository.updatePhase3ActionStatus(autonomyActionCode, "DONE", "autonomy_closed_loop");
+            } else {
+                calmRepository.appendPhase3ActionNotes(autonomyActionCode, "autonomy_remediation_failed");
+            }
             calmRepository.appendEvidence(
                 Map.of(
                     "jobCode", jobCode,
@@ -438,9 +446,19 @@ public class PlatformController {
                         Map.of(
                             "actionCode", autonomyActionCode,
                             "impactTitle", impactTitle,
-                            "remediationJobCode", remediationJobCode
+                            "remediationJobCode", remediationJobCode,
+                            "remediationPass", remediationPass
                         )
                     )
+                )
+            );
+            calmRepository.appendEvidence(
+                Map.of(
+                    "jobCode", jobCode,
+                    "stepName", "autonomy_closed_loop",
+                    "toolName", "autonomy",
+                    "resultCode", remediationPass ? "DONE" : "BLOCKED",
+                    "detail", toJson(Map.of("actionCode", autonomyActionCode, "remediationJobCode", remediationJobCode, "status", remediationPass ? "DONE" : "BLOCKED"))
                 )
             );
         }
@@ -1380,5 +1398,92 @@ public class PlatformController {
         summary.put("typeCounts", typeCounts);
 
         return Map.of("summary", summary, "nodes", nodes, "edges", edges);
+    }
+
+    private Map<String, Object> autoRunLineageRemediation(String remediationJobCode, String rootDatasetEntityCode) {
+        List<Map<String, Object>> neighbors = calmRepository.listNeighbors(rootDatasetEntityCode, 50);
+        String depDatasetEntityCode = "";
+        for (Map<String, Object> n : neighbors) {
+            if (!"OUT".equals(String.valueOf(n.get("direction")))) {
+                continue;
+            }
+            if (!"DEPENDS_ON".equals(String.valueOf(n.get("relation_type")))) {
+                continue;
+            }
+            if (!"dataset".equals(String.valueOf(n.get("neighbor_type_code")))) {
+                continue;
+            }
+            depDatasetEntityCode = String.valueOf(n.get("neighbor_entity_code"));
+            break;
+        }
+        if (!StringUtils.hasText(depDatasetEntityCode)) {
+            calmRepository.appendEvidence(
+                Map.of(
+                    "jobCode", remediationJobCode,
+                    "stepName", "autonomy_execute",
+                    "toolName", "autonomy",
+                    "resultCode", "SKIPPED",
+                    "detail", toJson(Map.of("reason", "no_depends_on_edge", "root", rootDatasetEntityCode))
+                )
+            );
+            calmRepository.updateOpcStatus(remediationJobCode, "FAILED");
+            return Map.of("pass", false, "reason", "no_depends_on_edge");
+        }
+
+        String root = rootDatasetEntityCode.startsWith("dataset:") ? rootDatasetEntityCode.substring("dataset:".length()) : rootDatasetEntityCode;
+        String dep = depDatasetEntityCode.startsWith("dataset:") ? depDatasetEntityCode.substring("dataset:".length()) : depDatasetEntityCode;
+        String sql = "SELECT 1 FROM " + root + " a JOIN " + dep + " b ON 1=1 LIMIT 1";
+
+        calmRepository.updateOpcStatus(remediationJobCode, "RUNNING");
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", remediationJobCode,
+                "stepName", "input_snapshot",
+                "resultCode", "SUCCESS",
+                "detail", toJson(Map.of("dataset", root, "depDataset", dep, "sql", sql))
+            )
+        );
+        Map<String, Object> runtimePayload = new LinkedHashMap<>();
+        runtimePayload.put("jobCode", remediationJobCode);
+        runtimePayload.put("rule", "sql_lineage_validation");
+        runtimePayload.put("dataset", root);
+        runtimePayload.put("action", "query");
+        runtimePayload.put("toolCode", "sql_tool");
+        runtimePayload.put("sql", sql);
+        runtimePayload.put("limit", 1);
+        runtimePayload.put("memoryContext", List.of());
+        runtimePayload.put("graphContext", Map.of("root", rootDatasetEntityCode, "dep", depDatasetEntityCode));
+        Map<String, Object> runtimeResult = runtimeClient.run(runtimePayload);
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", remediationJobCode,
+                "stepName", "runtime_execute",
+                "toolName", "sql_tool",
+                "resultCode", String.valueOf(runtimeResult.getOrDefault("status", "SUCCESS")),
+                "detail", toJson(runtimeResult)
+            )
+        );
+        calmRepository.upsertEvaluation(
+            Map.of(
+                "jobCode", remediationJobCode,
+                "successRate", runtimeResult.getOrDefault("successRate", 100),
+                "manualCorrectionRate", runtimeResult.getOrDefault("manualCorrectionRate", 0),
+                "durationMs", runtimeResult.getOrDefault("durationMs", 1000),
+                "qualityImprovement", runtimeResult.getOrDefault("qualityImprovement", 0),
+                "riskEvents", runtimeResult.getOrDefault("riskEvents", 0)
+            )
+        );
+        Map<String, Object> rule = calmRepository.getDefaultEvaluationRule();
+        boolean pass = evaluateByRule(runtimeResult, rule);
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", remediationJobCode,
+                "stepName", "evaluation_gate",
+                "resultCode", pass ? "PASS" : "FAIL",
+                "detail", toJson(Map.of("rule", rule, "metrics", runtimeResult))
+            )
+        );
+        calmRepository.updateOpcStatus(remediationJobCode, pass ? "DONE" : "FAILED");
+        return Map.of("pass", pass, "root", rootDatasetEntityCode, "dep", depDatasetEntityCode);
     }
 }
