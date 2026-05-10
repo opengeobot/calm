@@ -59,6 +59,11 @@ curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=3&dire
 echo "[verify_phase3] autonomy action created"
 curl -fsS "${BASE_URL}/api/v1/phase3/actions" | grep -q "AUTO-P3-LINEAGE"
 
+echo "[verify_phase3] autonomy impact report + remediation job"
+curl -fsS "${BASE_URL}/api/v1/memory/search?keyword=AUTO-IMPACT-${sql_lineage_job_code}&limit=5" | grep -q "AUTO-IMPACT-${sql_lineage_job_code}"
+curl -fsS "${BASE_URL}/api/v1/opc/jobs" | grep -q "AUTO-REMEDIATE-${sql_lineage_job_code}"
+curl -fsS "${BASE_URL}/api/v1/phase3/actions" | grep -q "impact=AUTO-IMPACT-${sql_lineage_job_code}"
+
 echo "[verify_phase3] cross-dept chain + reuse recommendation"
 ops_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \

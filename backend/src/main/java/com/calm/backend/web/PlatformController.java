@@ -326,10 +326,12 @@ public class PlatformController {
         List<Map<String, Object>> toolNeighbors = calmRepository.listNeighbors(toolEntityCode, 30);
 
         int autonomyCreated = 0;
+        String autonomyActionCode = "";
         if ("sql_tool".equalsIgnoreCase(toolCode) && lineageTables >= 2) {
+            autonomyActionCode = "AUTO-P3-LINEAGE-" + jobCode;
             int inserted = calmRepository.createPhase3ActionIfAbsent(
                 Map.of(
-                    "actionCode", "AUTO-P3-LINEAGE-" + jobCode,
+                    "actionCode", autonomyActionCode,
                     "title", "校验SQL血缘与影响分析：" + dataset,
                     "actionType", "自治-血缘",
                     "priority", "P1",
@@ -384,6 +386,64 @@ public class PlatformController {
                 )
             )
         );
+
+        if (autonomyCreated > 0 && StringUtils.hasText(autonomyActionCode)) {
+            Map<String, Object> impact = buildImpactReport(datasetEntityCode, 3, 800, Set.of("DEPENDS_ON"));
+            String impactTitle = "AUTO-IMPACT-" + jobCode;
+            calmRepository.createMemory(
+                Map.of(
+                    "memoryType", "DOC",
+                    "title", impactTitle,
+                    "content", toJson(impact),
+                    "tags", "phase3,autonomy,impact,lineage",
+                    "source", "auto",
+                    "createdBy", role
+                )
+            );
+            String remediationJobCode = "AUTO-REMEDIATE-" + jobCode;
+            Map<String, Object> remediationPayload = new LinkedHashMap<>();
+            remediationPayload.put("kind", "autonomy_remediation");
+            remediationPayload.put("actionCode", autonomyActionCode);
+            remediationPayload.put("rootDatasetEntity", datasetEntityCode);
+            remediationPayload.put("impactTitle", impactTitle);
+            remediationPayload.put("recommended", Map.of("endpoint", "/api/v1/graph/impact/" + datasetEntityCode + "?depth=3&direction=BOTH&relationTypes=DEPENDS_ON"));
+            calmRepository.createOpcJobIfAbsent(
+                Map.of(
+                    "jobCode", remediationJobCode,
+                    "packCode", "sql-governance",
+                    "packVersion", "v1.0.0",
+                    "status", "PENDING",
+                    "riskLevel", "LOW",
+                    "orgCode", orgCode,
+                    "inputPayload", toJson(remediationPayload)
+                )
+            );
+            calmRepository.appendPhase3ActionNotes(
+                autonomyActionCode,
+                "impact=" + impactTitle + ", remediationJob=" + remediationJobCode
+            );
+            String actionEntityCode = "action:" + autonomyActionCode;
+            upsertEntityInternal(actionEntityCode, "action_item", autonomyActionCode, Map.of("actionCode", autonomyActionCode), "auto");
+            upsertRelationInternal(actionEntityCode, datasetEntityCode, "ACTION_ADDRESSES_DATASET", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
+            upsertRelationInternal(actionEntityCode, jobEntityCode, "ACTION_TRIGGERED_BY_JOB", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
+            upsertRelationInternal(actionEntityCode, "job:" + remediationJobCode, "ACTION_HAS_REMEDIATION_JOB", 1.0, Map.of("source", "autonomy", "jobCode", jobCode));
+            calmRepository.appendEvidence(
+                Map.of(
+                    "jobCode", jobCode,
+                    "stepName", "autonomy_created",
+                    "toolName", "autonomy",
+                    "resultCode", "SUCCESS",
+                    "detail",
+                    toJson(
+                        Map.of(
+                            "actionCode", autonomyActionCode,
+                            "impactTitle", impactTitle,
+                            "remediationJobCode", remediationJobCode
+                        )
+                    )
+                )
+            );
+        }
 
         Map<String, Object> runtimePayload = new LinkedHashMap<>();
         runtimePayload.put("jobCode", jobCode);
@@ -1246,5 +1306,79 @@ public class PlatformController {
             tables.add(table);
         }
         return tables;
+    }
+
+    private Map<String, Object> buildImpactReport(String rootEntityCode, int depth, int limit, Set<String> relationTypes) {
+        int safeDepth = Math.max(1, Math.min(depth, 5));
+        int safeLimit = Math.max(10, Math.min(limit, 2000));
+        Set<String> relFilter = relationTypes == null ? Set.of() : relationTypes;
+
+        LinkedHashSet<String> visitedNodes = new LinkedHashSet<>();
+        LinkedHashSet<String> frontier = new LinkedHashSet<>();
+        visitedNodes.add(rootEntityCode);
+        frontier.add(rootEntityCode);
+
+        List<Map<String, Object>> edges = new ArrayList<>();
+        java.util.HashSet<String> visitedEdges = new java.util.HashSet<>();
+
+        for (int hop = 1; hop <= safeDepth && !frontier.isEmpty(); hop++) {
+            List<String> frontierList = new ArrayList<>(frontier);
+            frontier.clear();
+            List<Map<String, Object>> relations = calmRepository.listSemanticRelationsByEntities(frontierList, safeLimit);
+            for (Map<String, Object> r : relations) {
+                String from = String.valueOf(r.get("from_entity_code"));
+                String to = String.valueOf(r.get("to_entity_code"));
+                String type = String.valueOf(r.get("relation_type"));
+                if (!relFilter.isEmpty() && !relFilter.contains(type)) {
+                    continue;
+                }
+                boolean connects = frontierList.contains(from) || frontierList.contains(to);
+                if (!connects) {
+                    continue;
+                }
+                String key = from + "|" + type + "|" + to;
+                if (!visitedEdges.add(key)) {
+                    continue;
+                }
+                edges.add(Map.of("from", from, "to", to, "type", type, "createdAt", r.get("created_at")));
+                if (visitedNodes.add(from)) {
+                    frontier.add(from);
+                }
+                if (visitedNodes.add(to)) {
+                    frontier.add(to);
+                }
+            }
+        }
+
+        List<Map<String, Object>> nodeRows = calmRepository.getOntologyEntitiesByCodes(new ArrayList<>(visitedNodes));
+        java.util.HashMap<String, Map<String, Object>> nodeByCode = new java.util.HashMap<>();
+        for (Map<String, Object> row : nodeRows) {
+            nodeByCode.put(
+                String.valueOf(row.get("entity_code")),
+                Map.of(
+                    "entityCode", row.get("entity_code"),
+                    "typeCode", row.get("type_code"),
+                    "name", row.get("name")
+                )
+            );
+        }
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        java.util.HashMap<String, Integer> typeCounts = new java.util.HashMap<>();
+        for (String code : visitedNodes) {
+            Map<String, Object> n = nodeByCode.getOrDefault(code, Map.of("entityCode", code, "typeCode", "unknown", "name", code));
+            nodes.add(n);
+            String t = String.valueOf(n.get("typeCode"));
+            typeCounts.put(t, typeCounts.getOrDefault(t, 0) + 1);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("root", rootEntityCode);
+        summary.put("depth", safeDepth);
+        summary.put("relationTypes", relFilter);
+        summary.put("nodeCount", nodes.size());
+        summary.put("edgeCount", edges.size());
+        summary.put("typeCounts", typeCounts);
+
+        return Map.of("summary", summary, "nodes", nodes, "edges", edges);
     }
 }

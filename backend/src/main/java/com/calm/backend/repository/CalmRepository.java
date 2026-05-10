@@ -151,6 +151,25 @@ public class CalmRepository {
         );
     }
 
+    public int createOpcJobIfAbsent(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO opc_jobs (job_code, pack_code, pack_version, status, risk_level, org_code, input_payload, updated_at)
+            VALUES (:jobCode, :packCode, :packVersion, :status, :riskLevel, :orgCode, CAST(:inputPayload AS jsonb), :updatedAt)
+            ON CONFLICT (job_code) DO NOTHING
+            """,
+            new MapSqlParameterSource()
+                .addValue("jobCode", request.get("jobCode"))
+                .addValue("packCode", request.get("packCode"))
+                .addValue("packVersion", request.get("packVersion"))
+                .addValue("status", request.get("status"))
+                .addValue("riskLevel", request.get("riskLevel"))
+                .addValue("orgCode", request.getOrDefault("orgCode", "default"))
+                .addValue("inputPayload", request.get("inputPayload"))
+                .addValue("updatedAt", nowTs())
+        );
+    }
+
     public Map<String, Object> getOpcJob(String jobCode) {
         List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
             """
@@ -1037,6 +1056,23 @@ public class CalmRepository {
                 .addValue("notes", notes == null ? "" : notes)
                 .addValue("updatedAt", nowTs())
                 .addValue("actionCode", actionCode)
+        );
+    }
+
+    public int appendPhase3ActionNotes(String actionCode, String extraNotes) {
+        String safeExtra = extraNotes == null ? "" : extraNotes;
+        return namedParameterJdbcTemplate.update(
+            """
+            UPDATE phase3_action_items
+            SET
+                notes = CASE
+                    WHEN notes IS NULL OR notes = '' THEN :extra
+                    ELSE notes || E'\\n' || :extra
+                END,
+                updated_at = :updatedAt
+            WHERE action_code = :actionCode
+            """,
+            new MapSqlParameterSource().addValue("actionCode", actionCode).addValue("extra", safeExtra).addValue("updatedAt", nowTs())
         );
     }
 
