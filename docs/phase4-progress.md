@@ -41,7 +41,7 @@
 
 ### Epic A：Marketplace 核心模型与 API（基础设施）
 
-**A1. 市场实体模型（DB + API）**（TODO）
+**A1. 市场实体模型（DB + API）**（DONE）
 - 输入：market package（agent/pack/tool/workflow）元信息
 - 输出：可查询的列表/详情、版本、依赖、兼容矩阵
 - 约束：不可篡改的发布记录；支持下架/禁用；支持组织可见性
@@ -59,13 +59,14 @@
 
 ### Epic B：安装与运行时集成（从“市场”到“可用”）
 
-**B1. 安装（install）与依赖解析**（TODO）
+**B1. 安装（install）与依赖解析**（IN_PROGRESS）
 - 输入：market item + target org/environment
 - 输出：安装记录、启用状态、回滚点
 - 约束：最小授权；工具 required_role/权限声明必须匹配
 - 指标：安装成功率、失败原因分布
 - 失败分支：依赖冲突/DB schema 不兼容/权限不足
 - 回滚：卸载/回滚到上一版本（保持审计与证据链）
+  - 当前实现：支持 market_install rollback；PACK 可声明 tools 依赖，依赖缺失会生成 action item；可通过 phase4.enforceMarketplacePacks 启用“创建 job 前必须已安装 pack”的门禁
 
 **B2. “市场 Agent”与 OPC 交付协同**（TODO）
 - 输入：用户选择 market item → 生成 OPC 模板/能力包
@@ -121,9 +122,9 @@
 
 | Epic | 子项 | 状态 | 备注 |
 | --- | --- | --- | --- |
-| A | A1 市场实体模型 | TODO | 需先定义 market_item/market_release/install_record |
+| A | A1 市场实体模型 | DONE | 已落库 market_items/market_releases/market_installs + 后端 API + verify_phase4.sh |
 | A | A2 签名/校验链 | TODO | 最小可用：hash+签名+审计 |
-| B | B1 安装/依赖解析 | TODO | 与 capability_packs/tool_registry 关联 |
+| B | B1 安装/依赖解析 | IN_PROGRESS | 已实现 install/uninstall/rollback 记录；TOOL 安装联动 tool_registry.enabled；PACK 支持 tools 依赖校验并生成 action item；pack 门禁由 phase4.enforceMarketplacePacks 控制；capability_packs 版本映射待补齐 |
 | B | B2 市场到 OPC 交付 | TODO | 生成可运行的 job/pack 模板 |
 | C | C1 用量/结果度量 | TODO | 优先复用 evidence/eval/audit 既有数据 |
 | C | C2 质量分级/合规 | TODO | 优先做“阻断安装”的硬闸门 |
@@ -137,4 +138,3 @@
 1) 先做 A1：market_item + market_release + install_record 三张表 + 最小 API（list/detail/install/uninstall）  
 2) 再做 B1：安装到 tool_registry/capability_packs 的“启用/禁用/版本”映射（可回滚）  
 3) 最后接 C1：用量与结果聚合报表（把生态计费的口径先立起来）
-
