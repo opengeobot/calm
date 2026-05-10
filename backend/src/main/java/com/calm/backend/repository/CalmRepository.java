@@ -323,6 +323,78 @@ public class CalmRepository {
         );
     }
 
+    public int createPhase3ReviewReport(Map<String, Object> request) {
+        return namedParameterJdbcTemplate.update(
+            """
+            INSERT INTO phase3_review_reports (report_code, window_days, status, summary, payload, created_by)
+            VALUES (:reportCode, :windowDays, :status, :summary, CAST(:payload AS jsonb), :createdBy)
+            ON CONFLICT (report_code) DO NOTHING
+            """,
+            new MapSqlParameterSource()
+                .addValue("reportCode", request.get("reportCode"))
+                .addValue("windowDays", request.getOrDefault("windowDays", 30))
+                .addValue("status", request.getOrDefault("status", "CREATED"))
+                .addValue("summary", request.getOrDefault("summary", ""))
+                .addValue("payload", request.getOrDefault("payload", "{}"))
+                .addValue("createdBy", request.getOrDefault("createdBy", "system"))
+        );
+    }
+
+    public List<Map<String, Object>> listPhase3ReviewReports(int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT report_code, window_days, status, summary, payload, created_by, created_at
+            FROM phase3_review_reports
+            ORDER BY created_at DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("limit", safeLimit)
+        );
+    }
+
+    public List<Map<String, Object>> listTopReusedPacksByOrg(int days, int limit) {
+        int safeDays = Math.max(1, Math.min(days, 180));
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT
+                pack_code,
+                COUNT(*) AS use_count,
+                COUNT(DISTINCT org_code) AS org_count,
+                STRING_AGG(DISTINCT org_code, ',' ORDER BY org_code) AS orgs
+            FROM opc_jobs
+            WHERE created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            GROUP BY pack_code
+            HAVING COUNT(DISTINCT org_code) >= 2
+            ORDER BY org_count DESC, use_count DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("days", safeDays).addValue("limit", safeLimit)
+        );
+    }
+
+    public List<Map<String, Object>> listRecentDatasetsByLineage(int days, int limit) {
+        int safeDays = Math.max(1, Math.min(days, 180));
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT
+                e.detail->>'datasetEntityCode' AS dataset_entity_code,
+                COUNT(*) AS events
+            FROM evidence_records e
+            JOIN opc_jobs j ON j.job_code = e.job_code
+            WHERE e.step_name = 'graph_recall'
+              AND (e.detail->>'lineageTables')::int >= 2
+              AND j.created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            GROUP BY e.detail->>'datasetEntityCode'
+            ORDER BY events DESC
+            LIMIT :limit
+            """,
+            new MapSqlParameterSource().addValue("days", safeDays).addValue("limit", safeLimit)
+        );
+    }
+
     public List<Map<String, Object>> listOntologyTypes() {
         return jdbcTemplate.queryForList(
             """

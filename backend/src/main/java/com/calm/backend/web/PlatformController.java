@@ -6,6 +6,7 @@ import com.calm.backend.service.RuntimeClient;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -240,6 +241,7 @@ public class PlatformController {
 
         String packCode = String.valueOf(job.get("pack_code"));
         String packVersion = String.valueOf(job.get("pack_version"));
+        String orgCode = String.valueOf(job.getOrDefault("org_code", "default"));
         String jobEntityCode = "job:" + jobCode;
         String packEntityCode = "pack:" + packCode + ":" + packVersion;
         String toolEntityCode = "tool:" + toolCode;
@@ -252,7 +254,7 @@ public class PlatformController {
             jobEntityCode,
             "opc_job",
             jobCode,
-            Map.of("jobCode", jobCode, "riskLevel", riskLevel),
+            Map.of("jobCode", jobCode, "riskLevel", riskLevel, "orgCode", orgCode),
             "auto"
         );
         upsertEntityInternal(
@@ -421,6 +423,22 @@ public class PlatformController {
                 "detail", toJson(runtimeResult)
             )
         );
+        String chainMode = String.valueOf(request.getOrDefault("chainMode", ""));
+        boolean crossDept = "cross_dept".equalsIgnoreCase(chainMode);
+        if (!crossDept && !"default".equalsIgnoreCase(orgCode)) {
+            crossDept = true;
+        }
+        if (crossDept) {
+            calmRepository.appendEvidence(
+                Map.of(
+                    "jobCode", jobCode,
+                    "stepName", "cross_dept_chain_completed",
+                    "toolName", "routing",
+                    "resultCode", "SUCCESS",
+                    "detail", toJson(Map.of("orgCode", orgCode, "packCode", packCode, "dataset", dataset))
+                )
+            );
+        }
         calmRepository.upsertEvaluation(
             Map.of(
                 "jobCode", jobCode,
@@ -622,6 +640,121 @@ public class PlatformController {
             "nodes", nodes,
             "edges", edges
         );
+    }
+
+    @GetMapping("/phase3/routing/recommend")
+    public Map<String, Object> recommendRouting(
+        @RequestParam(required = false) String dataset,
+        @RequestParam(required = false) String packCode,
+        @RequestParam(required = false) String toolCode
+    ) {
+        String datasetEntityCode = dataset == null || dataset.isBlank() ? "" : "dataset:" + dataset;
+        String packEntityCode = packCode == null || packCode.isBlank() ? "" : "pack:" + packCode + ":v1.0.0";
+        String toolEntityCode = toolCode == null || toolCode.isBlank() ? "" : "tool:" + toolCode;
+        List<Map<String, Object>> datasetNeighbors = datasetEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(datasetEntityCode, 50);
+        List<Map<String, Object>> packNeighbors = packEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(packEntityCode, 50);
+        List<Map<String, Object>> toolNeighbors = toolEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(toolEntityCode, 50);
+
+        String recommendedOrg = "DATA";
+        if (toolCode != null && toolCode.equalsIgnoreCase("data_quality_tool")) {
+            recommendedOrg = "OPS";
+        }
+        if (toolCode != null && toolCode.equalsIgnoreCase("sql_tool")) {
+            recommendedOrg = "DATA";
+        }
+        if (toolCode != null && toolCode.equalsIgnoreCase("metadata_tool")) {
+            recommendedOrg = "DATA";
+        }
+
+        return Map.of(
+            "datasetEntityCode", datasetEntityCode,
+            "packEntityCode", packEntityCode,
+            "toolEntityCode", toolEntityCode,
+            "recommendedOrgCode", recommendedOrg,
+            "datasetNeighbors", datasetNeighbors,
+            "packNeighbors", packNeighbors,
+            "toolNeighbors", toolNeighbors
+        );
+    }
+
+    @GetMapping("/phase3/recommendations/reuse")
+    public Map<String, Object> recommendReuse(
+        @RequestParam(defaultValue = "28") Integer days,
+        @RequestParam(defaultValue = "10") Integer limit
+    ) {
+        int safeDays = days == null ? 28 : Math.max(1, Math.min(days, 180));
+        int safeLimit = limit == null ? 10 : Math.max(1, Math.min(limit, 50));
+        List<Map<String, Object>> reusedPacks = calmRepository.listTopReusedPacksByOrg(safeDays, safeLimit);
+        return Map.of("windowDays", safeDays, "reusedPacks", reusedPacks);
+    }
+
+    @PostMapping("/phase3/review/monthly")
+    public ResponseEntity<Map<String, Object>> createMonthlyReview(
+        @RequestParam(defaultValue = "30") Integer days,
+        @RequestHeader(name = "X-Role", defaultValue = "VIEWER") String role
+    ) {
+        roleGuard.requireRole(role, "ADMIN", "REVIEWER");
+        int windowDays = days == null ? 30 : Math.max(1, Math.min(days, 180));
+        Map<String, Object> dashboard = calmRepository.getPhase3Dashboard(windowDays);
+        Map<String, Object> readiness = calmRepository.getPhase3Readiness();
+        List<Map<String, Object>> reusedPacks = calmRepository.listTopReusedPacksByOrg(windowDays, 10);
+        List<Map<String, Object>> lineageDatasets = calmRepository.listRecentDatasetsByLineage(windowDays, 10);
+
+        String reportCode = "P3-REVIEW-" + LocalDate.now().toString().replace("-", "");
+        String summary = "Phase3月度评审：成功率/协作/复用/治理/血缘概览。";
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("windowDays", windowDays);
+        payload.put("dashboard", dashboard);
+        payload.put("readiness", readiness);
+        payload.put("reusedPacks", reusedPacks);
+        payload.put("lineageDatasets", lineageDatasets);
+
+        calmRepository.createPhase3ReviewReport(
+            Map.of(
+                "reportCode", reportCode,
+                "windowDays", windowDays,
+                "status", "CREATED",
+                "summary", summary,
+                "payload", toJson(payload),
+                "createdBy", role
+            )
+        );
+        calmRepository.createMemory(
+            Map.of(
+                "memoryType", "DOC",
+                "title", reportCode,
+                "content", toJson(payload),
+                "tags", "phase3,review,monthly",
+                "source", "auto",
+                "createdBy", role
+            )
+        );
+        calmRepository.createPhase3ActionIfAbsent(
+            Map.of(
+                "actionCode", "AUTO-P3-REVIEW-" + reportCode,
+                "title", "月度评审包产出与跟进：" + reportCode,
+                "actionType", "自治-评审",
+                "priority", "P1",
+                "ownerRole", "SECURITY_AUDITOR",
+                "status", "TODO",
+                "acceptanceCriteria", "评审包可追溯、可回放，问题项形成动作闭环。",
+                "notes", "reportCode=" + reportCode + ", windowDays=" + windowDays
+            )
+        );
+        insertAudit("create_phase3_review", reportCode, role, "SUCCESS", payload);
+        return ResponseEntity.ok(Map.of("ok", true, "reportCode", reportCode));
+    }
+
+    @GetMapping("/phase3/review/reports")
+    public List<Map<String, Object>> listMonthlyReviews(@RequestParam(defaultValue = "10") Integer limit) {
+        int safeLimit = limit == null ? 10 : Math.max(1, Math.min(limit, 50));
+        return calmRepository.listPhase3ReviewReports(safeLimit);
     }
 
     @GetMapping("/opc/jobs/{jobCode}/approvals")

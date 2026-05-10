@@ -34,6 +34,10 @@ mvn spring-boot:run
 - `GET /api/v1/graph/neighbors/{entityCode}`
 - `GET /api/v1/graph/recall`
 - `GET /api/v1/graph/impact/{entityCode}`
+- `GET /api/v1/phase3/routing/recommend`
+- `GET /api/v1/phase3/recommendations/reuse`
+- `POST /api/v1/phase3/review/monthly`
+- `GET /api/v1/phase3/review/reports`
 - `GET /api/v1/audit`
 - `GET /api/v1/phase2/dashboard`
 - `GET /api/v1/stages/readiness`

@@ -59,4 +59,26 @@ curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=3&dire
 echo "[verify_phase3] autonomy action created"
 curl -fsS "${BASE_URL}/api/v1/phase3/actions" | grep -q "AUTO-P3-LINEAGE"
 
+echo "[verify_phase3] cross-dept chain + reuse recommendation"
+ops_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"OPS","inputPayload":"{\"intent\":\"dq\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${ops_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_profile","rule":"null_check","action":"repair","toolCode":"data_quality_tool","chainMode":"cross_dept","targetColumn":"mobile"}' >/dev/null
+
+curl -fsS "${BASE_URL}/api/v1/phase3/recommendations/reuse?days=28&limit=10" | grep -q "data-quality-fix"
+
+echo "[verify_phase3] monthly review generation"
+review_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/phase3/review/monthly?days=28" \
+  -H "X-Role: ADMIN" | sed -n 's/.*"reportCode":"\([^"]*\)".*/\1/p')
+test -n "${review_code}"
+curl -fsS "${BASE_URL}/api/v1/phase3/review/reports?limit=5" | grep -q "${review_code}"
+
+echo "[verify_phase3] phase3 readiness should be true"
+curl -fsS "${BASE_URL}/api/v1/phase3/readiness" | grep -q "\"phase3Ready\":true"
+
 echo "[verify_phase3] success"
