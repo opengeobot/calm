@@ -43,4 +43,17 @@ curl -fsS "${BASE_URL}/api/v1/graph/recall?dataset=customer_profile&packCode=dat
 echo "[verify_phase3] impact analysis"
 curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=2&direction=BOTH&limit=200" | grep -q "metric:customer_profile.mobile.null_rate"
 
+echo "[verify_phase3] sql lineage distillation"
+sql_lineage_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"DATA","inputPayload":"{\"intent\":\"lineage\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${sql_lineage_job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_orders","rule":"sql_lineage","action":"query","toolCode":"sql_tool","sql":"SELECT o.order_id, c.name FROM customer_orders o JOIN customer_profile c ON c.customer_id = o.customer_id","limit":50}' >/dev/null
+
+curl -fsS "${BASE_URL}/api/v1/graph/impact/dataset:customer_profile?depth=3&direction=IN&relationTypes=DEPENDS_ON&limit=500" | grep -q "dataset:customer_orders"
+
 echo "[verify_phase3] success"

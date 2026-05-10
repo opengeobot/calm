@@ -8,11 +8,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.context.MessageSource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -278,6 +281,30 @@ public class PlatformController {
         upsertRelationInternal(packEntityCode, toolEntityCode, "PACK_USES_TOOL", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
         upsertRelationInternal(packEntityCode, datasetEntityCode, "PACK_TARGETS_DATASET", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
 
+        int lineageTables = 0;
+        if ("sql_tool".equalsIgnoreCase(toolCode) && request.containsKey("sql")) {
+            String rawSql = String.valueOf(request.get("sql"));
+            LinkedHashSet<String> tables = extractSqlTables(rawSql);
+            lineageTables = tables.size();
+            for (String t : tables) {
+                if (!StringUtils.hasText(t)) {
+                    continue;
+                }
+                String refDatasetEntity = "dataset:" + t;
+                upsertEntityInternal(refDatasetEntity, "dataset", t, Map.of("dataset", t), "auto");
+                upsertRelationInternal(jobEntityCode, refDatasetEntity, "JOB_READS_DATASET", 1.0, Map.of("source", "sql_lineage", "jobCode", jobCode));
+                if (!refDatasetEntity.equals(datasetEntityCode)) {
+                    upsertRelationInternal(
+                        datasetEntityCode,
+                        refDatasetEntity,
+                        "DEPENDS_ON",
+                        1.0,
+                        Map.of("source", "sql_lineage", "jobCode", jobCode)
+                    );
+                }
+            }
+        }
+
         int memoryLinked = 0;
         for (Map<String, Object> hit : memoryHits) {
             Object id = hit.get("id");
@@ -329,7 +356,8 @@ public class PlatformController {
                         "datasetNeighbors", datasetNeighbors.size(),
                         "packNeighbors", packNeighbors.size(),
                         "toolNeighbors", toolNeighbors.size(),
-                        "memoryLinked", memoryLinked
+                        "memoryLinked", memoryLinked,
+                        "lineageTables", lineageTables
                     )
                 )
             )
@@ -1029,5 +1057,41 @@ public class PlatformController {
                 "evidenceJson", toJson(evidence == null ? Map.of() : evidence)
             )
         );
+    }
+
+    private static final Pattern SQL_COMMENT_BLOCK = Pattern.compile("/\\*[\\s\\S]*?\\*/");
+    private static final Pattern SQL_COMMENT_LINE = Pattern.compile("(?m)--.*$");
+    private static final Pattern SQL_FROM_JOIN = Pattern.compile("(?i)\\b(from|join)\\s+([a-zA-Z0-9_\\.\\\"]+)");
+
+    private LinkedHashSet<String> extractSqlTables(String sql) {
+        if (!StringUtils.hasText(sql)) {
+            return new LinkedHashSet<>();
+        }
+        String cleaned = SQL_COMMENT_BLOCK.matcher(sql).replaceAll(" ");
+        cleaned = SQL_COMMENT_LINE.matcher(cleaned).replaceAll(" ");
+        Matcher matcher = SQL_FROM_JOIN.matcher(cleaned);
+        LinkedHashSet<String> tables = new LinkedHashSet<>();
+        while (matcher.find()) {
+            String token = matcher.group(2);
+            if (!StringUtils.hasText(token)) {
+                continue;
+            }
+            token = token.trim();
+            if (token.startsWith("(")) {
+                continue;
+            }
+            token = token.replace("\"", "");
+            String[] parts = token.split("\\.");
+            String table = parts.length == 0 ? token : parts[parts.length - 1];
+            table = table.trim();
+            if (!StringUtils.hasText(table)) {
+                continue;
+            }
+            if (table.equalsIgnoreCase("select")) {
+                continue;
+            }
+            tables.add(table);
+        }
+        return tables;
     }
 }
