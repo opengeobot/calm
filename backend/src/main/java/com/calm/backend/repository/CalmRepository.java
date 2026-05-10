@@ -136,8 +136,8 @@ public class CalmRepository {
     public int createOpcJob(Map<String, Object> request) {
         return namedParameterJdbcTemplate.update(
             """
-            INSERT INTO opc_jobs (job_code, pack_code, pack_version, status, risk_level, input_payload, updated_at)
-            VALUES (:jobCode, :packCode, :packVersion, :status, :riskLevel, CAST(:inputPayload AS jsonb), :updatedAt)
+            INSERT INTO opc_jobs (job_code, pack_code, pack_version, status, risk_level, org_code, input_payload, updated_at)
+            VALUES (:jobCode, :packCode, :packVersion, :status, :riskLevel, :orgCode, CAST(:inputPayload AS jsonb), :updatedAt)
             """,
             new MapSqlParameterSource()
                 .addValue("jobCode", request.get("jobCode"))
@@ -145,6 +145,7 @@ public class CalmRepository {
                 .addValue("packVersion", request.get("packVersion"))
                 .addValue("status", request.get("status"))
                 .addValue("riskLevel", request.get("riskLevel"))
+                .addValue("orgCode", request.getOrDefault("orgCode", "default"))
                 .addValue("inputPayload", request.get("inputPayload"))
                 .addValue("updatedAt", nowTs())
         );
@@ -153,7 +154,7 @@ public class CalmRepository {
     public Map<String, Object> getOpcJob(String jobCode) {
         List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
             """
-            SELECT job_code, pack_code, pack_version, status, risk_level, input_payload, created_at, updated_at
+            SELECT job_code, pack_code, pack_version, status, risk_level, org_code, input_payload, created_at, updated_at
             FROM opc_jobs
             WHERE job_code = :jobCode
             LIMIT 1
@@ -172,7 +173,7 @@ public class CalmRepository {
 
     public List<Map<String, Object>> listOpcJobs() {
         return jdbcTemplate.queryForList(
-            "SELECT job_code, pack_code, pack_version, status, risk_level, created_at, updated_at FROM opc_jobs ORDER BY created_at DESC"
+            "SELECT job_code, pack_code, pack_version, status, risk_level, org_code, created_at, updated_at FROM opc_jobs ORDER BY created_at DESC"
         );
     }
 
@@ -784,13 +785,13 @@ public class CalmRepository {
 
         String reuseSql = """
             WITH pack_usage AS (
-                SELECT pack_code, COUNT(*) AS use_count
+                SELECT pack_code, COUNT(DISTINCT org_code) AS org_count
                 FROM opc_jobs
                 WHERE created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
                 GROUP BY pack_code
             )
             SELECT
-                COUNT(*) FILTER (WHERE use_count >= 2) AS cross_dept_reused_capability_count,
+                COUNT(*) FILTER (WHERE org_count >= 2) AS cross_dept_reused_capability_count,
                 COUNT(*) AS cross_dept_new_flow_count
             FROM pack_usage
             """;

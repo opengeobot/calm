@@ -9,7 +9,7 @@ $highJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"HIGH","inputPayload":"{\"alert\":\"null_columns\"}"}'
+  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"HIGH","orgCode":"FIN","inputPayload":"{\"alert\":\"null_columns\"}"}'
 
 if ($highJob.status -ne "PENDING_APPROVAL") {
   throw "High risk job should be pending approval."
@@ -42,7 +42,7 @@ $job = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"alert\":\"null_columns\"}"}'
+  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"OPS","inputPayload":"{\"alert\":\"null_columns\"}"}'
 
 if (-not $job.jobCode) {
   throw "Failed to create OPC job."
@@ -51,6 +51,23 @@ $jobCode = $job.jobCode
 Write-Host "[verify] run job $jobCode"
 
 Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$jobCode/run" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"rule":"null_check","dataset":"customer_profile","action":"repair","toolCode":"data_quality_tool"}' | Out-Null
+
+Write-Host "[verify] create another low risk job for reuse metrics"
+$job2 = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
+  -Method Post `
+  -Headers @{ "X-Role" = "OPERATOR" } `
+  -ContentType "application/json" `
+  -Body '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"SALES","inputPayload":"{\"alert\":\"null_columns\"}"}'
+
+if (-not $job2.jobCode) {
+  throw "Failed to create second OPC job."
+}
+$jobCode2 = $job2.jobCode
+Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs/$jobCode2/run" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
@@ -100,7 +117,7 @@ $sqlJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"count_customers\"}"}'
+  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"OPS","inputPayload":"{\"intent\":\"count_customers\"}"}'
 
 if (-not $sqlJob.jobCode) {
   throw "Failed to create SQL governance job."
@@ -123,7 +140,7 @@ $sqlBadJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"bad_sql\"}"}'
+  -Body '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"FIN","inputPayload":"{\"intent\":\"bad_sql\"}"}'
 
 if (-not $sqlBadJob.jobCode) {
   throw "Failed to create SQL bad job."
@@ -143,7 +160,7 @@ $metaJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"describe_table\"}"}'
+  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"DATA","inputPayload":"{\"intent\":\"describe_table\"}"}'
 
 if (-not $metaJob.jobCode) {
   throw "Failed to create metadata ingest job."
@@ -166,7 +183,7 @@ $metaBadJob = Invoke-RestMethod -Uri "$baseUrl/api/v1/opc/jobs" `
   -Method Post `
   -Headers @{ "X-Role" = "OPERATOR" } `
   -ContentType "application/json" `
-  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"missing_table\"}"}'
+  -Body '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"DATA","inputPayload":"{\"intent\":\"missing_table\"}"}'
 
 if (-not $metaBadJob.jobCode) {
   throw "Failed to create metadata bad job."

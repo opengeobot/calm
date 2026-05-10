@@ -235,6 +235,53 @@ public class PlatformController {
         String memoryKeyword = String.valueOf(request.getOrDefault("memoryKeyword", dataset));
         List<Map<String, Object>> memoryHits = calmRepository.searchMemory(memoryKeyword, 3);
 
+        String packCode = String.valueOf(job.get("pack_code"));
+        String packVersion = String.valueOf(job.get("pack_version"));
+        String jobEntityCode = "job:" + jobCode;
+        String packEntityCode = "pack:" + packCode + ":" + packVersion;
+        String toolEntityCode = "tool:" + toolCode;
+        String datasetEntityCode = "dataset:" + dataset;
+
+        upsertEntityInternal(
+            jobEntityCode,
+            "opc_job",
+            jobCode,
+            Map.of("jobCode", jobCode, "riskLevel", riskLevel),
+            "auto"
+        );
+        upsertEntityInternal(
+            packEntityCode,
+            "capability_pack",
+            packCode + ":" + packVersion,
+            Map.of("packCode", packCode, "version", packVersion),
+            "auto"
+        );
+        upsertEntityInternal(toolEntityCode, "tool", toolCode, Map.of("toolCode", toolCode), "auto");
+        upsertEntityInternal(datasetEntityCode, "dataset", dataset, Map.of("dataset", dataset), "auto");
+        upsertRelationInternal(jobEntityCode, packEntityCode, "JOB_USES_PACK", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+        upsertRelationInternal(jobEntityCode, toolEntityCode, "JOB_USES_TOOL", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+        upsertRelationInternal(jobEntityCode, datasetEntityCode, "JOB_TARGETS_DATASET", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+        upsertRelationInternal(packEntityCode, toolEntityCode, "PACK_USES_TOOL", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+        upsertRelationInternal(packEntityCode, datasetEntityCode, "PACK_TARGETS_DATASET", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+
+        int memoryLinked = 0;
+        for (Map<String, Object> hit : memoryHits) {
+            Object id = hit.get("id");
+            if (id == null) {
+                continue;
+            }
+            String memoryEntityCode = "memory:" + String.valueOf(id);
+            String title = String.valueOf(hit.getOrDefault("title", memoryEntityCode));
+            upsertEntityInternal(memoryEntityCode, "memory", title, Map.of("memoryId", id, "title", title), "auto");
+            upsertRelationInternal(jobEntityCode, memoryEntityCode, "JOB_RECALLS_MEMORY", 1.0, Map.of("source", "auto_distill", "jobCode", jobCode));
+            upsertRelationInternal(memoryEntityCode, datasetEntityCode, "MEMORY_REFERS_TO_DATASET", 0.8, Map.of("source", "auto_distill", "jobCode", jobCode));
+            memoryLinked += 1;
+        }
+
+        List<Map<String, Object>> datasetNeighbors = calmRepository.listNeighbors(datasetEntityCode, 30);
+        List<Map<String, Object>> packNeighbors = calmRepository.listNeighbors(packEntityCode, 30);
+        List<Map<String, Object>> toolNeighbors = calmRepository.listNeighbors(toolEntityCode, 30);
+
         calmRepository.updateOpcStatus(jobCode, "RUNNING");
         calmRepository.appendEvidence(
             Map.of(
@@ -251,6 +298,26 @@ public class PlatformController {
                 "toolName", "memory_search",
                 "resultCode", "SUCCESS",
                 "detail", toJson(Map.of("keyword", memoryKeyword, "hits", memoryHits.size()))
+            )
+        );
+        calmRepository.appendEvidence(
+            Map.of(
+                "jobCode", jobCode,
+                "stepName", "graph_recall",
+                "toolName", "semantic_graph",
+                "resultCode", "SUCCESS",
+                "detail",
+                toJson(
+                    Map.of(
+                        "datasetEntityCode", datasetEntityCode,
+                        "packEntityCode", packEntityCode,
+                        "toolEntityCode", toolEntityCode,
+                        "datasetNeighbors", datasetNeighbors.size(),
+                        "packNeighbors", packNeighbors.size(),
+                        "toolNeighbors", toolNeighbors.size(),
+                        "memoryLinked", memoryLinked
+                    )
+                )
             )
         );
 
@@ -273,6 +340,14 @@ public class PlatformController {
             runtimePayload.put("rollbackTargetJobCode", request.get("rollbackTargetJobCode"));
         }
         runtimePayload.put("memoryContext", memoryHits);
+        runtimePayload.put(
+            "graphContext",
+            Map.of(
+                "dataset", datasetNeighbors,
+                "pack", packNeighbors,
+                "tool", toolNeighbors
+            )
+        );
         Map<String, Object> runtimeResult = runtimeClient.run(runtimePayload);
 
         calmRepository.appendEvidence(
@@ -336,6 +411,49 @@ public class PlatformController {
         );
         insertAudit("run_job", jobCode, role, "SUCCESS", runtimeResult);
         return ResponseEntity.ok(Map.of("jobCode", jobCode, "status", "DONE", "result", runtimeResult));
+    }
+
+    @GetMapping("/graph/recall")
+    public Map<String, Object> graphRecall(
+        @RequestParam(required = false) String dataset,
+        @RequestParam(required = false) String packCode,
+        @RequestParam(required = false) String packVersion,
+        @RequestParam(required = false) String toolCode,
+        @RequestParam(defaultValue = "30") Integer limit
+    ) {
+        int safeLimit = limit == null ? 30 : Math.max(1, Math.min(limit, 100));
+        String datasetEntityCode = dataset == null || dataset.isBlank() ? "" : "dataset:" + dataset;
+        String packEntityCode = packCode == null || packCode.isBlank()
+            ? ""
+            : "pack:" + packCode + ":" + (packVersion == null || packVersion.isBlank() ? "v1.0.0" : packVersion);
+        String toolEntityCode = toolCode == null || toolCode.isBlank() ? "" : "tool:" + toolCode;
+
+        List<Map<String, Object>> datasetNeighbors = datasetEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(datasetEntityCode, safeLimit);
+        List<Map<String, Object>> packNeighbors = packEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(packEntityCode, safeLimit);
+        List<Map<String, Object>> toolNeighbors = toolEntityCode.isBlank()
+            ? List.of()
+            : calmRepository.listNeighbors(toolEntityCode, safeLimit);
+
+        List<Map<String, Object>> suggestedMetrics = new ArrayList<>();
+        for (Map<String, Object> item : datasetNeighbors) {
+            if ("metric".equals(String.valueOf(item.get("neighbor_type_code"))) && "HAS_METRIC".equals(String.valueOf(item.get("relation_type")))) {
+                suggestedMetrics.add(item);
+            }
+        }
+
+        return Map.of(
+            "datasetEntityCode", datasetEntityCode,
+            "packEntityCode", packEntityCode,
+            "toolEntityCode", toolEntityCode,
+            "datasetNeighbors", datasetNeighbors,
+            "packNeighbors", packNeighbors,
+            "toolNeighbors", toolNeighbors,
+            "suggestedMetrics", suggestedMetrics
+        );
     }
 
     @GetMapping("/opc/jobs/{jobCode}/approvals")
@@ -755,5 +873,41 @@ public class PlatformController {
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException("invalid audit payload");
         }
+    }
+
+    private void upsertEntityInternal(
+        String entityCode,
+        String typeCode,
+        String name,
+        Map<String, Object> attributes,
+        String source
+    ) {
+        calmRepository.upsertOntologyEntity(
+            Map.of(
+                "entityCode", entityCode,
+                "typeCode", typeCode,
+                "name", name,
+                "attributesJson", toJson(attributes == null ? Map.of() : attributes),
+                "source", source == null ? "auto" : source
+            )
+        );
+    }
+
+    private void upsertRelationInternal(
+        String fromEntityCode,
+        String toEntityCode,
+        String relationType,
+        double weight,
+        Map<String, Object> evidence
+    ) {
+        calmRepository.upsertSemanticRelation(
+            Map.of(
+                "fromEntityCode", fromEntityCode,
+                "toEntityCode", toEntityCode,
+                "relationType", relationType,
+                "weight", weight,
+                "evidenceJson", toJson(evidence == null ? Map.of() : evidence)
+            )
+        );
     }
 }

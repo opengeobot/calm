@@ -10,7 +10,7 @@ echo "[verify] create high risk job"
 high_job_response=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"HIGH","inputPayload":"{\"alert\":\"null_columns\"}"}')
+  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"HIGH","orgCode":"FIN","inputPayload":"{\"alert\":\"null_columns\"}"}')
 high_job_code=$(echo "${high_job_response}" | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 high_job_status=$(echo "${high_job_response}" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')
 if [[ "${high_job_status}" != "PENDING_APPROVAL" ]]; then
@@ -37,7 +37,7 @@ echo "[verify] create low risk job"
 job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"alert\":\"null_columns\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"OPS","inputPayload":"{\"alert\":\"null_columns\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 
 if [[ -z "${job_code}" ]]; then
   echo "[verify] failed to parse jobCode"
@@ -46,6 +46,16 @@ fi
 
 echo "[verify] run job ${job_code}"
 curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"rule":"null_check","dataset":"customer_profile","action":"repair","toolCode":"data_quality_tool"}' >/dev/null
+
+echo "[verify] create another low risk job for reuse metrics"
+job_code2=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"packCode":"data-quality-fix","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"SALES","inputPayload":"{\"alert\":\"null_columns\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${job_code2}/run" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
   -d '{"rule":"null_check","dataset":"customer_profile","action":"repair","toolCode":"data_quality_tool"}' >/dev/null
@@ -82,7 +92,7 @@ echo "[verify] create sql governance job"
 sql_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"count_customers\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"OPS","inputPayload":"{\"intent\":\"count_customers\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 
 if [[ -z "${sql_job_code}" ]]; then
   echo "[verify] failed to parse sql jobCode"
@@ -102,7 +112,7 @@ echo "[verify] sql tool should deny mutating sql"
 sql_bad_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"bad_sql\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+  -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"FIN","inputPayload":"{\"intent\":\"bad_sql\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 
 sql_bad_result=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${sql_bad_job_code}/run" \
   -H "Content-Type: application/json" \
@@ -118,7 +128,7 @@ echo "[verify] create metadata ingest job"
 meta_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"describe_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"DATA","inputPayload":"{\"intent\":\"describe_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 
 if [[ -z "${meta_job_code}" ]]; then
   echo "[verify] failed to parse metadata jobCode"
@@ -138,7 +148,7 @@ echo "[verify] metadata tool should fail on missing table"
 meta_bad_job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
-  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","inputPayload":"{\"intent\":\"missing_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
+  -d '{"packCode":"metadata-ingest","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"DATA","inputPayload":"{\"intent\":\"missing_table\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 meta_bad_result=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${meta_bad_job_code}/run" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \

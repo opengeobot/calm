@@ -32,5 +32,7 @@ curl -fsS -X POST "${BASE_URL}/api/v1/graph/relations" \
 echo "[verify_phase3] query neighbors"
 curl -fsS "${BASE_URL}/api/v1/graph/neighbors/dataset:customer_profile?limit=10" | grep -q "metric:customer_profile_null_rate"
 
-echo "[verify_phase3] success"
+echo "[verify_phase3] graph recall api"
+curl -fsS "${BASE_URL}/api/v1/graph/recall?dataset=customer_profile&packCode=data-quality-fix&packVersion=v1.0.0&toolCode=data_quality_tool&limit=10" | grep -q "dataset:customer_profile"
 
+echo "[verify_phase3] success"
