@@ -1,4 +1,4 @@
-name: infra
+name: calm
 
 services:
   postgres:
