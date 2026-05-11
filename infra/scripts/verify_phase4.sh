@@ -33,13 +33,13 @@ echo "[verify_phase4] publish tool release"
 curl -fsS -X POST "${BASE_URL}/api/v1/market/items/tool:sql_tool/releases" \
   -H "Content-Type: application/json" \
   -H "X-Role: ADMIN" \
-  -d '{"manifest":{"kind":"TOOL","toolCode":"sql_tool"},"artifacts":{"type":"builtin"},"status":"PUBLISHED"}' >/dev/null
+  -d '{"manifest":{"kind":"TOOL","toolCode":"sql_tool"},"artifacts":{"type":"builtin"},"status":"PUBLISHED","hash":"sha256:sqltool","signature":"sig-sqltool"}' >/dev/null
 
 echo "[verify_phase4] publish pack release with dependency"
 curl -fsS -X POST "${BASE_URL}/api/v1/market/items/pack:data-quality-fix/releases" \
   -H "Content-Type: application/json" \
   -H "X-Role: ADMIN" \
-  -d '{"version":"v1.0.0","manifest":{"kind":"CAPABILITY_PACK","packCode":"data-quality-fix","dependencies":{"tools":["sql_tool"]}},"artifacts":{"type":"builtin"},"status":"PUBLISHED"}' >/dev/null
+  -d '{"version":"v1.0.0","manifest":{"kind":"CAPABILITY_PACK","packCode":"data-quality-fix","dependencies":{"tools":["sql_tool"]}},"artifacts":{"type":"builtin"},"status":"PUBLISHED","hash":"sha256:pack100","signature":"sig-pack100"}' >/dev/null
 
 echo "[verify_phase4] install/uninstall tool"
 curl -fsS -X POST "${BASE_URL}/api/v1/market/install" \
@@ -97,7 +97,7 @@ echo "[verify_phase4] pack upgrade and rollback"
 curl -fsS -X POST "${BASE_URL}/api/v1/market/items/pack:data-quality-fix/releases" \
   -H "Content-Type: application/json" \
   -H "X-Role: ADMIN" \
-  -d '{"version":"v1.0.1","manifest":{"kind":"CAPABILITY_PACK","packCode":"data-quality-fix","dependencies":{"tools":["sql_tool"]}},"artifacts":{"type":"builtin"},"status":"PUBLISHED"}' >/dev/null
+  -d '{"version":"v1.0.1","manifest":{"kind":"CAPABILITY_PACK","packCode":"data-quality-fix","dependencies":{"tools":["sql_tool"]}},"artifacts":{"type":"builtin"},"status":"PUBLISHED","hash":"sha256:pack101","signature":"sig-pack101"}' >/dev/null
 curl -fsS -X POST "${BASE_URL}/api/v1/market/install" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
@@ -110,6 +110,10 @@ curl -fsS "${BASE_URL}/api/v1/market/installs?orgCode=QA&limit=50" | grep -q '"i
 
 echo "[verify_phase4] tool disabled gate"
 curl -fsS "${BASE_URL}/api/v1/tools" | grep -q "sql_tool"
+curl -fsS -X POST "${BASE_URL}/api/v1/market/items/pack:sql-governance/releases" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: ADMIN" \
+  -d '{"version":"v1.0.0","manifest":{"kind":"CAPABILITY_PACK","packCode":"sql-governance","dependencies":{"tools":["sql_tool"]}},"artifacts":{"type":"builtin"},"status":"PUBLISHED","hash":"sha256:sqlpack100","signature":"sig-sqlpack100"}' >/dev/null
 curl -fsS -X POST "${BASE_URL}/api/v1/market/install" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
@@ -119,17 +123,25 @@ job_code=$(curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs" \
   -H "X-Role: OPERATOR" \
   -d '{"packCode":"sql-governance","packVersion":"v1.0.0","riskLevel":"LOW","orgCode":"QA","inputPayload":"{\"intent\":\"phase4-gate\"}"}' | sed -n 's/.*"jobCode":"\([^"]*\)".*/\1/p')
 test -n "${job_code}"
+curl -fsS -X POST "${BASE_URL}/api/v1/market/uninstall" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"itemCode":"tool:sql_tool","orgCode":"QA"}' >/dev/null
 curl -sS -X POST "${BASE_URL}/api/v1/opc/jobs/${job_code}/run" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
   -d '{"dataset":"customer_profile","rule":"sql_readonly","action":"query","toolCode":"sql_tool","sql":"SELECT 1","limit":1}' | grep -q '"code":"FORBIDDEN"'
 
 echo "[verify_phase4] re-install tool and run"
-echo "[verify_phase4] re-install tool and run"
+curl -fsS -X POST "${BASE_URL}/api/v1/market/install" \
   -H "Content-Type: application/json" \
   -H "X-Role: OPERATOR" \
   -d '{"itemCode":"tool:sql_tool","orgCode":"QA"}' >/dev/null
 curl -fsS "${BASE_URL}/api/v1/tools" | grep -q '"tool_code":"sql_tool".*"enabled":true'
 
+curl -fsS -X POST "${BASE_URL}/api/v1/opc/jobs/${job_code}/run" \
+  -H "Content-Type: application/json" \
+  -H "X-Role: OPERATOR" \
+  -d '{"dataset":"customer_profile","rule":"sql_readonly","action":"query","toolCode":"sql_tool","sql":"SELECT 1","limit":1}' | grep -Eq '"status":"(DONE|FAILED)".*"result":\{.*"status":"SUCCESS"'
 
 echo "[verify_phase4] success"

@@ -126,6 +126,20 @@ public class CalmRepository {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public Map<String, Object> getLatestPackByCode(String packCode) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT pack_code, version, status, gray_percent, rollback_version, description, created_at
+            FROM capability_packs
+            WHERE pack_code = :packCode
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("packCode", packCode)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public int createPack(Map<String, Object> request) {
         return namedParameterJdbcTemplate.update(
             "INSERT INTO capability_packs (pack_code, version, status, gray_percent, description) VALUES (:packCode, :version, :status, :grayPercent, :description)",
@@ -435,6 +449,19 @@ public class CalmRepository {
         );
     }
 
+    public Map<String, Object> getMarketRelease(String itemCode, String version) {
+        List<Map<String, Object>> rows = namedParameterJdbcTemplate.queryForList(
+            """
+            SELECT id, item_code, version, manifest, artifacts, hash, signature, status, created_by, created_at
+            FROM market_releases
+            WHERE item_code = :itemCode AND version = :version
+            LIMIT 1
+            """,
+            new MapSqlParameterSource().addValue("itemCode", itemCode).addValue("version", version)
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     public int upsertMarketRelease(Map<String, Object> request) {
         return namedParameterJdbcTemplate.update(
             """
@@ -509,6 +536,76 @@ public class CalmRepository {
             """,
             new MapSqlParameterSource().addValue("orgCode", orgCode).addValue("limit", safeLimit)
         );
+    }
+
+    public Map<String, Object> getPhase4Dashboard(Integer days) {
+        int safeDays = Math.max(1, Math.min(days == null ? 14 : days, 180));
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("days", safeDays);
+        Map<String, Object> releaseMetric = namedParameterJdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(*) AS total_releases,
+                COUNT(*) FILTER (WHERE status = 'PUBLISHED') AS published_releases,
+                COUNT(*) FILTER (WHERE (hash IS NULL OR hash = '') OR (signature IS NULL OR signature = '')) AS unsigned_releases
+            FROM market_releases
+            WHERE created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """,
+            params
+        );
+        Map<String, Object> installMetric = namedParameterJdbcTemplate.queryForMap(
+            """
+            SELECT
+                COUNT(*) AS total_installs,
+                COUNT(*) FILTER (WHERE status = 'INSTALLED') AS active_installs,
+                COUNT(*) FILTER (WHERE status = 'UNINSTALLED') AS uninstalls
+            FROM market_installs
+            WHERE updated_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """,
+            params
+        );
+        Map<String, Object> installFailureMetric = namedParameterJdbcTemplate.queryForMap(
+            """
+            SELECT COUNT(*) AS dependency_failures
+            FROM audit_logs
+            WHERE action = 'install_market_item'
+              AND result = 'DENIED'
+              AND payload->>'reason' = 'dependency_missing'
+              AND created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """,
+            params
+        );
+        Map<String, Object> rollbackMetric = namedParameterJdbcTemplate.queryForMap(
+            """
+            SELECT COUNT(*) AS rollback_count
+            FROM audit_logs
+            WHERE action = 'rollback_market_install'
+              AND result = 'SUCCESS'
+              AND created_at >= CURRENT_TIMESTAMP - make_interval(days => :days)
+            """,
+            params
+        );
+
+        long totalReleases = toLong(releaseMetric.get("total_releases"));
+        long publishedReleases = toLong(releaseMetric.get("published_releases"));
+        long unsignedReleases = toLong(releaseMetric.get("unsigned_releases"));
+        long totalInstalls = toLong(installMetric.get("total_installs"));
+        long activeInstalls = toLong(installMetric.get("active_installs"));
+        long dependencyFailures = toLong(installFailureMetric.get("dependency_failures"));
+        long rollbackCount = toLong(rollbackMetric.get("rollback_count"));
+
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("windowDays", safeDays);
+        result.put("totalReleases", totalReleases);
+        result.put("publishedReleases", publishedReleases);
+        result.put("unsignedReleases", unsignedReleases);
+        result.put("releasePublishRate", ratio(publishedReleases, totalReleases));
+        result.put("totalInstalls", totalInstalls);
+        result.put("activeInstalls", activeInstalls);
+        result.put("installActiveRate", ratio(activeInstalls, totalInstalls));
+        result.put("dependencyFailures", dependencyFailures);
+        result.put("dependencyFailureRate", ratio(dependencyFailures, totalInstalls));
+        result.put("rollbackCount", rollbackCount);
+        return result;
     }
 
     public List<Map<String, Object>> searchMemory(String keyword, int limit) {

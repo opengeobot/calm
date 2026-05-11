@@ -49,24 +49,25 @@
 - 失败分支：签名校验失败/依赖缺失/权限不足/兼容不满足
 - 回滚：回滚到上一个已安装版本（与能力包 rollback 联动）
 
-**A2. 发布/签名/校验链**（TODO）
+**A2. 发布/签名/校验链**（IN_PROGRESS）
 - 输入：发布者上传包（manifest + artifacts）
 - 输出：签名、hash、SBOM（最小可用）
 - 约束：禁止未签名进入“可安装”状态；记录审计链
 - 指标：校验失败率、违规率
 - 失败分支：签名无效/manifest 不合规/敏感权限超标
 - 回滚：撤销发布/强制下架（生成动作项）
+  - 当前实现：`status=PUBLISHED` 时，后端强制要求 `hash/signature`；缺失将拒绝发布并写审计拒绝事件
 
 ### Epic B：安装与运行时集成（从“市场”到“可用”）
 
-**B1. 安装（install）与依赖解析**（IN_PROGRESS）
+**B1. 安装（install）与依赖解析**（DONE）
 - 输入：market item + target org/environment
 - 输出：安装记录、启用状态、回滚点
 - 约束：最小授权；工具 required_role/权限声明必须匹配
 - 指标：安装成功率、失败原因分布
 - 失败分支：依赖冲突/DB schema 不兼容/权限不足
 - 回滚：卸载/回滚到上一版本（保持审计与证据链）
-  - 当前实现：支持 market_install rollback；PACK 可声明 tools 依赖，依赖缺失会生成 action item；可通过 phase4.enforceMarketplacePacks 启用“创建 job 前必须已安装 pack”的门禁
+  - 当前实现：支持 market_install rollback；PACK 按 `itemCode + version` 精确解析 release 依赖；依赖缺失会生成 action item；可通过 phase4.enforceMarketplacePacks 启用“创建 job 前必须已安装 pack”的门禁；安装/卸载/回滚已联动 capability_packs 版本状态
 
 **B2. “市场 Agent”与 OPC 交付协同**（TODO）
 - 输入：用户选择 market item → 生成 OPC 模板/能力包
@@ -78,13 +79,14 @@
 
 ### Epic C：交易、计费、SLA 与治理（生态化的“商业闭环”）
 
-**C1. 用量与结果度量（Usage + Result）**（TODO）
+**C1. 用量与结果度量（Usage + Result）**（IN_PROGRESS）
 - 输入：运行记录（job/evidence/eval/audit）
 - 输出：按 org/market item 聚合的用量与结果指标
 - 约束：不可抵赖；可审计
 - 指标：Token/执行量/扫描量/ROI 等
 - 失败分支：缺失运行数据/指标口径不一致
 - 回滚：口径变更需版本化与追溯
+  - 当前实现：新增 `GET /api/v1/phase4/dashboard`，提供发布率、安装活跃率、依赖失败率、回滚次数等最小运营指标
 
 **C2. 质量分级与合规审计（Quality & Compliance）**（TODO）
 - 输入：评估规则、审计策略、失败/回滚事件、人工复核
@@ -122,19 +124,20 @@
 
 | Epic | 子项 | 状态 | 备注 |
 | --- | --- | --- | --- |
-| A | A1 市场实体模型 | DONE | 已落库 market_items/market_releases/market_installs + 后端 API + verify_phase4.sh |
-| A | A2 签名/校验链 | TODO | 最小可用：hash+签名+审计 |
-| B | B1 安装/依赖解析 | IN_PROGRESS | 已实现 install/uninstall/rollback 记录；TOOL 安装联动 tool_registry.enabled；PACK 支持 tools 依赖校验并生成 action item；pack 门禁由 phase4.enforceMarketplacePacks 控制；capability_packs 版本映射待补齐 |
+| A | A1 市场实体模型 | DONE | 已落库 market_items/market_releases/market_installs + 后端 API + verify_phase4.sh/verify_phase4.ps1 |
+| A | A2 签名/校验链 | IN_PROGRESS | 发布门禁已要求 hash+signature；完整验签链（签名算法/SBOM）待补齐 |
+| B | B1 安装/依赖解析 | DONE | 已实现 install/uninstall/rollback 记录；TOOL 安装联动 tool_registry.enabled；PACK 依赖按 item+version 校验并生成 action item；pack 门禁由 phase4.enforceMarketplacePacks 控制；capability_packs 映射已补齐 |
 | B | B2 市场到 OPC 交付 | TODO | 生成可运行的 job/pack 模板 |
-| C | C1 用量/结果度量 | TODO | 优先复用 evidence/eval/audit 既有数据 |
+| C | C1 用量/结果度量 | IN_PROGRESS | 已上线 phase4 dashboard 最小指标（发布/安装/失败/回滚）；计费口径待补齐 |
 | C | C2 质量分级/合规 | TODO | 优先做“阻断安装”的硬闸门 |
 | C | C3 组织级 SLA | TODO | 需要最小 SLA 模型与报表 |
 | D | D1 多租户/组织隔离 | TODO | 目前仅 org_code 字段，不足以隔离 |
 | D | D2 灰度/回滚策略 | TODO | 复用 capability_packs.gray_percent + 扩展策略 |
 | D | D3 观测告警 | TODO | 先做关键指标与错误告警 |
+| UX | 对话主入口 + 审核辅助 | IN_PROGRESS | 前端已切换语义对话主入口，管理员模式承载审批与 marketplace 运维；交互细化持续迭代 |
 
 ## 5. 下一步建议（Phase4 第一周的最小闭环）
 
-1) 先做 A1：market_item + market_release + install_record 三张表 + 最小 API（list/detail/install/uninstall）  
-2) 再做 B1：安装到 tool_registry/capability_packs 的“启用/禁用/版本”映射（可回滚）  
-3) 最后接 C1：用量与结果聚合报表（把生态计费的口径先立起来）
+1) 完善 A2：补齐签名算法校验、发布物 hash 计算、SBOM 入库与审计追踪  
+2) 推进 C1：从最小 phase4 dashboard 扩展到组织维度用量/结果报表  
+3) 打磨 UX：对话意图识别、执行解释卡片、管理员审核策略模板

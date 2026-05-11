@@ -1,0 +1,36 @@
+export const marketMessages = {
+  "zh-CN": {
+    market: {
+      title: "Marketplace 运维",
+      items: "市场条目",
+      installs: "安装记录",
+      refreshItems: "刷新条目",
+      refreshInstalls: "刷新安装",
+      install: "安装",
+      uninstall: "卸载",
+      rollback: "回滚",
+      orgCode: "组织编码",
+      version: "版本",
+      selectItem: "选择条目",
+      actionDone: "市场操作成功",
+      noItemSelected: "请先选择市场条目",
+    },
+  },
+  "en-US": {
+    market: {
+      title: "Marketplace Ops",
+      items: "Market Items",
+      installs: "Install Records",
+      refreshItems: "Refresh Items",
+      refreshInstalls: "Refresh Installs",
+      install: "Install",
+      uninstall: "Uninstall",
+      rollback: "Rollback",
+      orgCode: "Org Code",
+      version: "Version",
+      selectItem: "Select Item",
+      actionDone: "Marketplace action completed",
+      noItemSelected: "Select a marketplace item first",
+    },
+  },
+};

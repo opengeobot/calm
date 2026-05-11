@@ -988,6 +988,16 @@ public class PlatformController {
         String status = String.valueOf(input.getOrDefault("status", "PUBLISHED")).toUpperCase(Locale.ROOT);
         String hash = String.valueOf(input.getOrDefault("hash", ""));
         String signature = String.valueOf(input.getOrDefault("signature", ""));
+        if ("PUBLISHED".equalsIgnoreCase(status) && (!StringUtils.hasText(hash) || !StringUtils.hasText(signature))) {
+            insertAudit(
+                "publish_market_release",
+                itemCode + ":" + version,
+                role,
+                "DENIED",
+                Map.of("reason", "missing_signature", "status", status)
+            );
+            throw new IllegalArgumentException("missing field: hash/signature");
+        }
         calmRepository.upsertMarketRelease(
             Map.of(
                 "itemCode", itemCode,
@@ -1037,37 +1047,44 @@ public class PlatformController {
             previousVersion = existing == null ? "" : String.valueOf(existing.getOrDefault("previous_version", ""));
         }
         if ("CAPABILITY_PACK".equalsIgnoreCase(kind)) {
-            List<Map<String, Object>> releases = calmRepository.listMarketReleases(itemCode, 1);
-            if (!releases.isEmpty()) {
-                Map<String, Object> rel = releases.get(0);
-                List<String> requiredTools = extractRequiredTools(rel.get("manifest"));
-                if (!requiredTools.isEmpty()) {
-                    for (String toolCode : requiredTools) {
-                        Map<String, Object> tool = calmRepository.getTool(toolCode);
-                        if (tool == null || !Boolean.TRUE.equals(tool.get("enabled"))) {
-                            String actionCode = marketplaceActionCode("INSTALL_FAIL", itemCode, orgCode);
-                            String title = "Marketplace install failed: " + itemCode + "@" + orgCode;
-                            calmRepository.createPhase3ActionIfAbsent(
-                                Map.of(
-                                    "actionCode", actionCode,
-                                    "title", title,
-                                    "actionType", "Phase4 Marketplace",
-                                    "priority", "P1",
-                                    "ownerRole", "PLATFORM_ENGINEER",
-                                    "status", "TODO",
-                                    "acceptanceCriteria", "Enable required tool(s) and retry install",
-                                    "notes", "missingOrDisabledTool=" + toolCode + ", targetVersion=" + version
-                                )
-                            );
-                            insertAudit(
-                                "install_market_item",
-                                itemCode + "@" + orgCode,
-                                role,
-                                "DENIED",
-                                Map.of("reason", "dependency_missing", "toolCode", toolCode, "itemCode", itemCode, "orgCode", orgCode)
-                            );
-                            throw new IllegalArgumentException("FORBIDDEN");
-                        }
+            Map<String, Object> release = calmRepository.getMarketRelease(itemCode, version);
+            if (release == null) {
+                insertAudit(
+                    "install_market_item",
+                    itemCode + "@" + orgCode,
+                    role,
+                    "DENIED",
+                    Map.of("reason", "release_not_found", "itemCode", itemCode, "orgCode", orgCode, "version", version)
+                );
+                throw new IllegalArgumentException("NOT_FOUND");
+            }
+            List<String> requiredTools = extractRequiredTools(release.get("manifest"));
+            if (!requiredTools.isEmpty()) {
+                for (String toolCode : requiredTools) {
+                    Map<String, Object> tool = calmRepository.getTool(toolCode);
+                    if (tool == null || !Boolean.TRUE.equals(tool.get("enabled"))) {
+                        String actionCode = marketplaceActionCode("INSTALL_FAIL", itemCode, orgCode);
+                        String title = "Marketplace install failed: " + itemCode + "@" + orgCode;
+                        calmRepository.createPhase3ActionIfAbsent(
+                            Map.of(
+                                "actionCode", actionCode,
+                                "title", title,
+                                "actionType", "Phase4 Marketplace",
+                                "priority", "P1",
+                                "ownerRole", "PLATFORM_ENGINEER",
+                                "status", "TODO",
+                                "acceptanceCriteria", "Enable required tool(s) and retry install",
+                                "notes", "missingOrDisabledTool=" + toolCode + ", targetVersion=" + version
+                            )
+                        );
+                        insertAudit(
+                            "install_market_item",
+                            itemCode + "@" + orgCode,
+                            role,
+                            "DENIED",
+                            Map.of("reason", "dependency_missing", "toolCode", toolCode, "itemCode", itemCode, "orgCode", orgCode)
+                        );
+                        throw new IllegalArgumentException("FORBIDDEN");
                     }
                 }
             }
@@ -1087,6 +1104,7 @@ public class PlatformController {
             calmRepository.updateToolEnabled(toolCode, true);
             calmRepository.updateMarketItemStatus(itemCode, "ACTIVE");
         }
+        syncCapabilityPackVersion(itemCode, version, previousVersion, "INSTALLED");
         insertAudit(
             "install_market_item",
             itemCode + "@" + orgCode,
@@ -1132,6 +1150,7 @@ public class PlatformController {
             calmRepository.updateToolEnabled(toolCode, false);
             calmRepository.updateMarketItemStatus(itemCode, "DISABLED");
         }
+        syncCapabilityPackVersion(itemCode, version, previousVersion, "UNINSTALLED");
         insertAudit(
             "uninstall_market_item",
             itemCode + "@" + orgCode,
@@ -1184,6 +1203,7 @@ public class PlatformController {
             calmRepository.updateToolEnabled(toolCode, true);
             calmRepository.updateMarketItemStatus(itemCode, "ACTIVE");
         }
+        syncCapabilityPackVersion(itemCode, rollbackVersion, currentVersion, "ROLLED_BACK");
         insertAudit(
             "rollback_market_install",
             itemCode + "@" + orgCode,
@@ -1407,6 +1427,11 @@ public class PlatformController {
         return calmRepository.getPhase3Dashboard(days);
     }
 
+    @GetMapping("/phase4/dashboard")
+    public Map<String, Object> getPhase4Dashboard(@RequestParam(defaultValue = "14") Integer days) {
+        return calmRepository.getPhase4Dashboard(days);
+    }
+
     @GetMapping("/phase3/readiness")
     public Map<String, Object> getPhase3Readiness() {
         return calmRepository.getPhase3Readiness();
@@ -1595,6 +1620,39 @@ public class PlatformController {
         String seed = prefix + "|" + itemCode + "|" + orgCode;
         String shortId = UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
         return ("P4-MKT-" + shortId.substring(0, 10).toUpperCase(Locale.ROOT));
+    }
+
+    private void syncCapabilityPackVersion(String itemCode, String version, String previousVersion, String lifecycleStatus) {
+        if (!itemCode.startsWith("pack:")) {
+            return;
+        }
+        String packCode = itemCode.substring("pack:".length());
+        if (!StringUtils.hasText(packCode) || !StringUtils.hasText(version)) {
+            return;
+        }
+        Map<String, Object> targetPack = calmRepository.getPack(packCode, version);
+        if (targetPack == null) {
+            calmRepository.createPack(
+                Map.of(
+                    "packCode", packCode,
+                    "version", version,
+                    "status", "draft",
+                    "grayPercent", 0,
+                    "description", "Synced from marketplace install lifecycle"
+                )
+            );
+        }
+        if ("UNINSTALLED".equalsIgnoreCase(lifecycleStatus)) {
+            calmRepository.updatePackStatus(packCode, version, "draft", 0, null);
+            return;
+        }
+        if ("ROLLED_BACK".equalsIgnoreCase(lifecycleStatus) && StringUtils.hasText(previousVersion) && !previousVersion.equalsIgnoreCase(version)) {
+            Map<String, Object> previousPack = calmRepository.getPack(packCode, previousVersion);
+            if (previousPack != null) {
+                calmRepository.updatePackStatus(packCode, previousVersion, "rolledback", 0, version);
+            }
+        }
+        calmRepository.updatePackStatus(packCode, version, "published", 100, null);
     }
 
     private void upsertEntityInternal(

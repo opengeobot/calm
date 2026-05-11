@@ -1,0 +1,56 @@
+export const commonMessages = {
+  "zh-CN": {
+    app: {
+      title: "Calm 自治数字劳动力中枢",
+      subtitle: "语义对话驱动，人工审核兜底",
+      adminMode: "管理员模式",
+      language: "语言",
+      send: "发送",
+      placeholder: "输入目标，例如：修复 customer_profile 的手机号空值",
+      loading: "处理中...",
+      error: "请求失败",
+      healthy: "服务健康",
+      connected: "已连接",
+      disconnected: "不可用",
+      latestJob: "最近任务",
+      role: "执行角色",
+    },
+    roles: {
+      OPERATOR: "执行员",
+      REVIEWER: "审核员",
+      ADMIN: "管理员",
+    },
+    cards: {
+      execution: "执行卡片",
+      evidence: "证据摘要",
+      evaluation: "评估摘要",
+    },
+  },
+  "en-US": {
+    app: {
+      title: "Calm Autonomous Workforce Hub",
+      subtitle: "Semantic dialogue first, human review as fallback",
+      adminMode: "Admin mode",
+      language: "Language",
+      send: "Send",
+      placeholder: "Type your intent, e.g. Repair mobile nulls in customer_profile",
+      loading: "Processing...",
+      error: "Request failed",
+      healthy: "Service health",
+      connected: "Connected",
+      disconnected: "Unavailable",
+      latestJob: "Latest job",
+      role: "Execution role",
+    },
+    roles: {
+      OPERATOR: "Operator",
+      REVIEWER: "Reviewer",
+      ADMIN: "Admin",
+    },
+    cards: {
+      execution: "Execution Card",
+      evidence: "Evidence Snapshot",
+      evaluation: "Evaluation Snapshot",
+    },
+  },
+};
